@@ -101,6 +101,4 @@ npm test
 
 Covers key generation, host verifier policy, and fingerprint formatting.
 
-## Reference
 
-Original WinUI source: `C:\Users\Tejas\Desktop\DeployHub\DeployHub`
