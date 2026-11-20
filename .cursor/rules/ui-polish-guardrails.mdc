@@ -1,0 +1,18 @@
+---
+description: DeployHub UI polish guardrails
+alwaysApply: true
+---
+
+This is a POLISH pass on an Electron 33 + React 19 + TypeScript app (electron-vite, plain CSS in `src/styles.css`, no UI library).
+
+## Hard rules
+
+- Preserve the current look and feel: same dark palette, same layout, same radii (6/8/10px), same general density. Any visual change must be subtle (consistency, state, spacing alignment), never a redesign.
+- Do NOT add dependencies. No Tailwind, no UI kit, no icon library, no animation library. Use CSS and inline SVG only.
+- Do NOT replace native `confirm()`/`alert()`. They stay as they are.
+- Do NOT change business logic, IPC channels, types in `shared/`, or main-process behavior unless the prompt says so.
+- Prefer CSS variables and classes over inline styles. Remove inline styles you touch where practical.
+- Keep every change minimal and reviewable. Do not reformat or reorder unrelated code.
+- All animations must respect `prefers-reduced-motion`.
+- After changes, run the project's typecheck/build (and tests if present) using the scripts in `package.json`, and fix anything you broke.
+- End every task with: (1) a list of files changed, (2) what visibly changed, (3) anything you deliberately did NOT change.

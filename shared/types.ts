@@ -1,0 +1,144 @@
+function basename(p: string): string {
+  const t = p.replace(/[/\\]+$/, '')
+  const i = Math.max(t.lastIndexOf('/'), t.lastIndexOf('\\'))
+  return i >= 0 ? t.slice(i + 1) : t
+}
+
+export interface FrontendItem {
+  local: string
+  remote: string
+  build: string
+  distFolder: string
+}
+
+export interface BackendItem {
+  local: string
+  remote: string
+  pm2: string
+  sourceFolder: string
+}
+
+export interface DeployConfig {
+  host: string
+  port: number
+  user?: string
+  remoteRoot: string
+  shellInit?: string
+  frontends: FrontendItem[]
+  backends: BackendItem[]
+}
+
+export type SshKeyAlgorithm = 'ed25519' | 'rsa4096'
+
+export interface SshKeyRecord {
+  id: string
+  name: string
+  algorithm: SshKeyAlgorithm
+  privateKeyPath: string
+  publicKeyPath: string
+  comment?: string
+  protectedPassphrase?: string | null
+  createdAt: string
+  lastTestAt?: string | null
+  lastTestStatus?: string | null
+  lastTestHost?: string | null
+}
+
+export interface SavedProject {
+  id: string
+  displayName: string
+  projectPath: string
+  keyPath: string
+  /** When set, deploy uses this managed key's privateKeyPath (keyPath remains for display/legacy). */
+  sshKeyId?: string | null
+  defaultUser: string
+  protectedPassphrase?: string | null
+}
+
+export interface AppSettings {
+  projects: SavedProject[]
+  sshKeys?: SshKeyRecord[]
+  knownHosts: Record<string, string>
+  selectedNodeVersion?: string | null
+  keyPath?: string | null
+  defaultUser?: string | null
+  protectedPassphrase?: string | null
+  lastProject?: string | null
+}
+
+function stripJsonComments(text: string): string {
+  return text
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/^\s*\/\/.*$/gm, '')
+}
+
+export function parseDeployConfigJson(text: string): DeployConfig {
+  const stripped = stripJsonComments(text)
+  const raw = JSON.parse(stripped) as Partial<DeployConfig>
+  return {
+    host: raw.host ?? '',
+    port: raw.port ?? 22,
+    user: raw.user,
+    remoteRoot: raw.remoteRoot ?? '',
+    shellInit: raw.shellInit,
+    frontends: (raw.frontends ?? []).map((f) => ({
+      local: f.local ?? '',
+      remote: f.remote ?? '',
+      build: f.build ?? 'npm run build',
+      distFolder: f.distFolder ?? 'dist'
+    })),
+    backends: (raw.backends ?? []).map((b) => ({
+      local: b.local ?? '',
+      remote: b.remote ?? '',
+      pm2: b.pm2 ?? '',
+      sourceFolder: b.sourceFolder ?? 'src'
+    }))
+  }
+}
+
+export function effectiveProjectName(project: SavedProject): string {
+  if (project.displayName?.trim()) return project.displayName.trim()
+  if (!project.projectPath?.trim()) return 'Untitled project'
+  const p = project.projectPath.replace(/[/\\]+$/, '')
+  return basename(p) || 'Untitled project'
+}
+
+export function migrateLegacyIfNeeded(settings: AppSettings): boolean {
+  if (settings.projects?.length) return false
+  const hasLegacy = !!(settings.keyPath?.trim() || settings.lastProject?.trim())
+  if (!hasLegacy) return false
+
+  settings.projects = settings.projects ?? []
+  const last = settings.lastProject ?? ''
+  settings.projects.push({
+    id: cryptoRandomId(),
+    displayName: last.trim()
+      ? basename(last.replace(/[/\\]+$/, ''))
+      : 'Default',
+    projectPath: last,
+    keyPath: settings.keyPath ?? '',
+    defaultUser: settings.defaultUser?.trim() || 'hrmstest',
+    protectedPassphrase: settings.protectedPassphrase
+  })
+
+  settings.keyPath = null
+  settings.defaultUser = null
+  settings.protectedPassphrase = null
+  settings.lastProject = null
+  return true
+}
+
+export function newProject(): SavedProject {
+  return {
+    id: cryptoRandomId(),
+    displayName: '',
+    projectPath: '',
+    keyPath: '',
+    defaultUser: '',
+    protectedPassphrase: null
+  }
+}
+
+function cryptoRandomId(): string {
+  return crypto.randomUUID().replace(/-/g, '')
+}

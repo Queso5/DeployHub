@@ -1,0 +1,48 @@
+# Dependencies
+node_modules/
+
+# electron-vite build output
+out/
+
+# Vite / bundler
+dist/
+
+# electron-builder installers (see package.json "directories.output")
+release/
+release-dist/
+release-build/
+
+# TypeScript incremental build info
+*.tsbuildinfo
+
+# Test coverage (vitest)
+coverage/
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Environment & local secrets (app settings live in %AppData%\DeployHub)
+.env
+.env.*
+!.env.example
+
+# SSH / deploy keys — never commit private material
+*.pem
+*.ppk
+id_rsa
+id_ed25519
+id_ecdsa
+
+# OS files
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Optional: local editor state (tasks.json in .vscode is kept)
+.vscode/*
+!.vscode/tasks.json
+!.vscode/extensions.json
