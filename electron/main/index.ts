@@ -493,6 +493,7 @@ ipcMain.handle(
       return { ok: true }
     } catch (ex) {
       const msg = (ex as Error).message
+      if (msg.includes('Health check failed')) stage = 'Health check'
       sendLog('✖ ' + msg)
       recordHistory('failed', msg)
       notifyDeployFailure(displayName, stage, msg)

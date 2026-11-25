@@ -3,15 +3,25 @@
   // and rename it to deploy.config.json
   "host": "YOUR.DROPLET.IP",
   "port": 22,
-  "remoteRoot": "/var/www/abstart-test",
 
   // Only needed if 'pm2' is not found over SSH (e.g. installed through nvm):
   // "shellInit": "source ~/.nvm/nvm.sh",
 
   "frontends": [
-    { "local": "frontend-ess", "remote": "frontend-ess", "build": "npm run build" }
+    {
+      "local": "frontend-ess",
+      "remotePath": "/var/www/abstart-test/frontend-ess",
+      "build": "npm run build"
+    }
   ],
   "backends": [
-    { "local": "backend-hr", "remote": "backend-main", "pm2": "YOUR-PM2-APP-NAME" }
+    {
+      "local": "backend-hr",
+      "remotePath": "/var/www/abstart-test/backend-main",
+      "pm2": "YOUR-PM2-APP-NAME",
+      "sourceFolder": "src",
+      // Optional post-deploy health check (pm2 status always checked unless enabled: false):
+      // "health": { "waitSeconds": 10, "httpUrl": "http://127.0.0.1:5000/api/health", "expectStatus": 200 }
+    }
   ]
 }

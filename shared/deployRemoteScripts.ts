@@ -146,6 +146,38 @@ export function buildRestartScript(opts: RestartScriptOpts): string {
   )
 }
 
+export type BackendRestoreScriptOpts = {
+  target: string
+  sourceFolder: string
+  rootFiles: readonly string[]
+}
+
+/** Restores backend tree from `*.old` backups created by buildBackendInstallScript. */
+export function buildBackendRestoreFromOldScript(opts: BackendRestoreScriptOpts): string {
+  const B = quoteShellSingle(opts.target.replace(/\/+$/, ''))
+  const S = quoteShellSingle(opts.sourceFolder)
+  const lines = [
+    'set -e',
+    'umask 077',
+    'B=' + B,
+    'S=' + S,
+    'if [ -d "$B/$S.old" ]; then',
+    '  rm -rf "$B/$S"',
+    '  mv "$B/$S.old" "$B/$S"',
+    'fi'
+  ]
+  for (const file of opts.rootFiles) {
+    lines.push(`if [ -f "$B/${file}.old" ]; then`)
+    lines.push(`  mv "$B/${file}.old" "$B/${file}"`)
+    lines.push('fi')
+  }
+  return lines.join('\n')
+}
+
+export function buildCurlHttpStatusScript(url: string): string {
+  return `curl -fsS -o /dev/null -w '%{http_code}' --max-time 5 ${quoteShellSingle(url)}`
+}
+
 const POSIX_ABS = /^\/([^/\0]+(\/[^/\0]+)*)?\/?$/
 
 export function assertValidRemotePath(path: string, label: string): void {

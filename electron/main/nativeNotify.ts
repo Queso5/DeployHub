@@ -7,6 +7,7 @@ export type DeployStageLabel =
   | 'Config validation'
   | 'Build'
   | 'Upload & restart'
+  | 'Health check'
 
 let iconPath: string | undefined
 

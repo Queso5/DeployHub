@@ -12,12 +12,21 @@ export interface FrontendItem {
   distFolder: string
 }
 
+export interface BackendHealthConfig {
+  /** When false, skip all post-restart health checks for this backend. */
+  enabled?: boolean
+  waitSeconds?: number
+  httpUrl?: string
+  expectStatus?: number
+}
+
 export interface BackendItem {
   local: string
   /** Absolute server path — backend root (package.json, sourceFolder, etc.). */
   remotePath: string
   pm2: string
   sourceFolder: string
+  health?: BackendHealthConfig
 }
 
 export interface DeployConfig {
@@ -91,7 +100,15 @@ export function parseDeployConfigJson(text: string): DeployConfig {
       local: b.local ?? '',
       remotePath: b.remotePath?.trim() ?? '',
       pm2: b.pm2 ?? '',
-      sourceFolder: b.sourceFolder ?? 'src'
+      sourceFolder: b.sourceFolder ?? 'src',
+      health: b.health
+        ? {
+            enabled: b.health.enabled,
+            waitSeconds: b.health.waitSeconds,
+            httpUrl: b.health.httpUrl,
+            expectStatus: b.health.expectStatus
+          }
+        : undefined
     }))
   }
 }
