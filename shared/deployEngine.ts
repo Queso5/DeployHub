@@ -9,6 +9,14 @@ import { runNpmBuild, runProcess } from './processRunner'
 import { stripAnsi } from './ansi'
 import { loadPrivateKeyForSsh2 } from './ppkKey'
 import { createHostVerifier } from './hostVerifier'
+import {
+  assertSafeFolderName,
+  assertValidRemotePath,
+  buildBackendInstallScript,
+  buildFrontendInstallScript,
+  buildRestartScript,
+  quoteShellSingle
+} from './deployRemoteScripts'
 
 export interface DeployConnectionSettings {
   keyPath: string
@@ -38,15 +46,22 @@ export class DeployEngine {
       throw new Error('Config has no frontends or backends.')
     }
 
-    for (const item of [...this.cfg.frontends, ...this.cfg.backends]) {
-      const path = item.remotePath?.trim()
+    for (const f of this.cfg.frontends) {
+      const path = f.remotePath?.trim()
       if (!path) {
-        throw new Error(`'${item.local}' is missing required "remotePath" (absolute server path).`)
+        throw new Error(`'${f.local}' is missing required "remotePath" (absolute server path).`)
       }
-      this.assertAbsoluteDeployPath(path, item.local)
+      assertValidRemotePath(path, f.local)
+      assertSafeFolderName(f.distFolder, 'distFolder', f.local)
     }
 
     for (const b of this.cfg.backends) {
+      const path = b.remotePath?.trim()
+      if (!path) {
+        throw new Error(`'${b.local}' is missing required "remotePath" (absolute server path).`)
+      }
+      assertValidRemotePath(path, b.local)
+      assertSafeFolderName(b.sourceFolder, 'sourceFolder', b.local)
       if (!b.pm2?.trim()) throw new Error(`Backend '${b.local}' has no "pm2" name.`)
     }
 
@@ -63,17 +78,7 @@ export class DeployEngine {
   }
 
   private q(s: string): string {
-    return "'" + s.replace(/'/g, "'\\''") + "'"
-  }
-
-  private assertAbsoluteDeployPath(path: string, label: string): void {
-    const normalized = path.replace(/\/+$/, '')
-    const slashCount = (normalized.match(/\//g) || []).length
-    if (!normalized.startsWith('/') || slashCount < 2) {
-      throw new Error(
-        `"remotePath" for '${label}' must be an absolute path at least two levels deep, e.g. /var/www/myapp/backend-main.`
-      )
-    }
+    return quoteShellSingle(s)
   }
 
   /** Server directory for a frontend/backend entry (app root on the droplet). */
@@ -170,54 +175,6 @@ export class DeployEngine {
     return archive
   }
 
-  private replaceRemoteDirScript(target: string, folderName: string, tmp: string): string {
-    const q = (s: string) => this.q(s)
-    return [
-      'set -e',
-      'T=' + q(target),
-      'F=' + q(folderName),
-      'TMP=' + q(tmp),
-      '[ -n "$T" ] && [ "$T" != "/" ]',
-      'N=$(mktemp -d)',
-      'tar -xzf "$TMP" -C "$N"',
-      `[ -d "$N/$F" ] || { echo "archive is missing $F"; exit 1; }`,
-      'mkdir -p "$T"',
-      `rm -rf "$T/$F.old"`,
-      `if [ -d "$T/$F" ]; then mv "$T/$F" "$T/$F.old"; fi`,
-      `mv "$N/$F" "$T/$F"`,
-      'rm -rf "$N" "$TMP"'
-    ].join('\n')
-  }
-
-  private backendScript(
-    target: string,
-    sourceFolder: string,
-    rootFiles: readonly string[],
-    tmp: string
-  ): string {
-    const q = (s: string) => this.q(s)
-    const lines = [
-      'set -e',
-      'B=' + q(target),
-      'S=' + q(sourceFolder),
-      'TMP=' + q(tmp),
-      'N=$(mktemp -d)',
-      'tar -xzf "$TMP" -C "$N"',
-      `[ -d "$N/$S" ] || { echo "archive is missing $S"; exit 1; }`,
-      `rm -rf "$B/$S.old"`,
-      `if [ -d "$B/$S" ]; then mv "$B/$S" "$B/$S.old"; fi`,
-      `mv "$N/$S" "$B/$S"`
-    ]
-    for (const file of rootFiles) {
-      const f = q(file)
-      lines.push(`[ -f "$N/${file}" ] || { echo "archive is missing ${file}"; exit 1; }`)
-      lines.push(`if [ -f "$B/${file}" ]; then mv "$B/${file}" "$B/${file}.old"; fi`)
-      lines.push(`mv "$N/${file}" "$B/${file}"`)
-    }
-    lines.push('rm -rf "$N" "$TMP"')
-    return lines.join('\n')
-  }
-
   private async checkPackageJson(ssh: Client, b: BackendItem): Promise<void> {
     const localFile = join(this.projectDir, b.local, 'package.json')
     if (!existsSync(localFile)) return
@@ -247,7 +204,8 @@ export class DeployEngine {
         jobs.push({
           label: `frontend ${f.local} → ${target}/${f.distFolder}`,
           localArchive: archive,
-          script: (tmp) => this.replaceRemoteDirScript(target, f.distFolder, tmp)
+          script: (tmp) =>
+            buildFrontendInstallScript({ target, folderName: f.distFolder, tmpArchive: tmp })
         })
       }
 
@@ -270,7 +228,13 @@ export class DeployEngine {
         jobs.push({
           label: `backend ${b.local} → ${target}`,
           localArchive: archive,
-          script: (tmp) => this.backendScript(target, b.sourceFolder, rootFiles, tmp)
+          script: (tmp) =>
+            buildBackendInstallScript({
+              target,
+              sourceFolder: b.sourceFolder,
+              rootFiles,
+              tmpArchive: tmp
+            })
         })
       }
 
@@ -288,20 +252,26 @@ export class DeployEngine {
               const remoteTmp = `/tmp/deployhub_${randomBytes(16).toString('hex')}.tgz`
               const kb = Math.floor(statSync(job.localArchive).size / 1024)
               this.log(`↑ Uploading ${job.label} (${kb} KB)`)
-              await this.sftpUpload(ssh, job.localArchive, remoteTmp)
+              try {
+                await this.sftpUpload(ssh, job.localArchive, remoteTmp)
+              } catch (uploadErr) {
+                await this.removeRemoteFile(ssh, remoteTmp).catch(() => {})
+                throw uploadErr
+              }
               this.log(`⚙ Installing ${job.label}`)
-              await this.execRemote(ssh, job.script(remoteTmp))
+              try {
+                await this.execRemote(ssh, job.script(remoteTmp))
+              } catch (installErr) {
+                await this.removeRemoteFile(ssh, remoteTmp).catch(() => {})
+                throw installErr
+              }
             }
 
             for (const b of this.cfg.backends) {
               await this.checkPackageJson(ssh, b)
               const backendDir = this.resolveItemRemotePath(b)
               this.log(`↻ pm2 restart ${b.pm2} (in ${backendDir})`)
-              const restartScript = [
-                'set -e',
-                'cd ' + this.q(backendDir),
-                'pm2 restart ' + this.q(b.pm2)
-              ].join('\n')
+              const restartScript = buildRestartScript({ backendRoot: backendDir, pm2Name: b.pm2 })
               const output = await this.execRemote(ssh, restartScript)
               for (const line of output.split('\n')) {
                 const clean = stripAnsi(line).replace(/\r$/, '')
@@ -330,6 +300,10 @@ export class DeployEngine {
       }
       this.tempFiles.length = 0
     }
+  }
+
+  private async removeRemoteFile(ssh: Client, remotePath: string): Promise<void> {
+    await this.execRemote(ssh, 'rm -f ' + this.q(remotePath))
   }
 
   private sftpUpload(ssh: Client, localPath: string, remotePath: string): Promise<void> {

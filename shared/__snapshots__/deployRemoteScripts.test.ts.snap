@@ -1,0 +1,106 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`buildBackendInstallScript > matches snapshot 1`] = `
+"set -e
+umask 077
+B='/var/www/api'
+S='src'
+TMP='/tmp/deployhub_backend.tgz'
+if [ -z "$B" ] || [ "$B" = "/" ]; then
+  echo "refusing unsafe target path" >&2
+  exit 1
+fi
+N=""
+PREV_SRC_BK=""
+finish() {
+  ec=$?
+  if [ "$ec" -ne 0 ] && [ -n "$PREV_SRC_BK" ] && [ -d "$PREV_SRC_BK/$S" ]; then
+    rm -rf "$B/$S"
+    mv "$PREV_SRC_BK/$S" "$B/$S" 2>/dev/null || true
+  fi
+  [ -n "$N" ] && rm -rf "$N"
+  [ -n "$PREV_SRC_BK" ] && rm -rf "$PREV_SRC_BK"
+  [ -n "$TMP" ] && rm -f "$TMP"
+  exit "$ec"
+}
+trap finish EXIT
+N=$(mktemp -d)
+tar -xzf "$TMP" -C "$N"
+[ -d "$N/$S" ] || { echo "archive is missing $S"; exit 1; }
+if [ -d "$B/$S" ]; then
+  PREV_SRC_BK=$(mktemp -d)
+  mv "$B/$S" "$PREV_SRC_BK/$S"
+fi
+mv "$N/$S" "$B/$S"
+rm -rf "$B/$S.old"
+if [ -n "$PREV_SRC_BK" ] && [ -d "$PREV_SRC_BK/$S" ]; then
+  mv "$PREV_SRC_BK/$S" "$B/$S.old"
+  rm -rf "$PREV_SRC_BK"
+  PREV_SRC_BK=""
+fi
+[ -f "$N/package.json" ] || { echo "archive is missing package.json"; exit 1; }
+if [ -f "$B/package.json" ]; then mv "$B/package.json" "$B/package.json.old"; fi
+mv "$N/package.json" "$B/package.json"
+[ -f "$N/server.js" ] || { echo "archive is missing server.js"; exit 1; }
+if [ -f "$B/server.js" ]; then mv "$B/server.js" "$B/server.js.old"; fi
+mv "$N/server.js" "$B/server.js"
+rm -rf "$N"
+N=""
+rm -f "$TMP"
+TMP=""
+trap - EXIT
+exit 0"
+`;
+
+exports[`buildFrontendInstallScript > matches snapshot 1`] = `
+"set -e
+umask 077
+T='/var/www/app'
+F='dist'
+TMP='/tmp/deployhub_abc.tgz'
+if [ -z "$T" ] || [ "$T" = "/" ]; then
+  echo "refusing unsafe target path" >&2
+  exit 1
+fi
+N=""
+PREV_BK=""
+finish() {
+  ec=$?
+  if [ "$ec" -ne 0 ] && [ -n "$PREV_BK" ] && [ -d "$PREV_BK/$F" ]; then
+    rm -rf "$T/$F"
+    mv "$PREV_BK/$F" "$T/$F" 2>/dev/null || true
+  fi
+  [ -n "$N" ] && rm -rf "$N"
+  [ -n "$PREV_BK" ] && rm -rf "$PREV_BK"
+  [ -n "$TMP" ] && rm -f "$TMP"
+  exit "$ec"
+}
+trap finish EXIT
+N=$(mktemp -d)
+tar -xzf "$TMP" -C "$N"
+[ -d "$N/$F" ] || { echo "archive is missing $F"; exit 1; }
+mkdir -p "$T"
+if [ -d "$T/$F" ]; then
+  PREV_BK=$(mktemp -d)
+  mv "$T/$F" "$PREV_BK/$F"
+fi
+mv "$N/$F" "$T/$F"
+rm -rf "$T/$F.old"
+if [ -n "$PREV_BK" ] && [ -d "$PREV_BK/$F" ]; then
+  mv "$PREV_BK/$F" "$T/$F.old"
+  rm -rf "$PREV_BK"
+  PREV_BK=""
+fi
+rm -rf "$N"
+N=""
+rm -f "$TMP"
+TMP=""
+trap - EXIT
+exit 0"
+`;
+
+exports[`buildRestartScript > matches snapshot 1`] = `
+"set -e
+cd '/var/www/api'
+pm2 restart 'app-api'"
+`;
