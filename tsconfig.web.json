@@ -11,7 +11,8 @@
     "moduleResolution": "bundler",
     "strict": true,
     "skipLibCheck": true,
-    "esModuleInterop": true
+    "esModuleInterop": true,
+    "noEmit": true
   },
   "include": ["src/**/*.ts", "src/**/*.tsx", "electron/preload/index.ts", "shared/**/*.ts"],
   "exclude": ["shared/**/*.test.ts", "src/**/*.test.ts"]

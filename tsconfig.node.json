@@ -1,10 +1,10 @@
 {
+  "_comment": "noEmit: plain tsc previously wrote .js/.d.ts next to sources (composite+declaration+outDir). electron-vite owns emit.",
   "compilerOptions": {
     "composite": true,
     "types": ["node"],
-    "baseUrl": ".",
     "paths": {
-      "@shared/*": ["shared/*"]
+      "@shared/*": ["./shared/*"]
     },
     "moduleResolution": "bundler",
     "module": "ESNext",
@@ -12,8 +12,7 @@
     "strict": true,
     "skipLibCheck": true,
     "esModuleInterop": true,
-    "outDir": "out",
-    "declaration": true
+    "noEmit": true
   },
   "include": ["electron/**/*.ts", "shared/**/*.ts", "electron.vite.config.ts"]
 }
