@@ -60,6 +60,20 @@ npm run dist
 
 **Frontend:** the `dist` folder under each remote frontend path is replaced (`dist.old` kept for rollback); other files in that remote folder are not removed.
 
+### Backend `installDeps` (optional per backend)
+
+| Value | Behavior |
+|-------|----------|
+| `warn` (default) | Log when `package.json` / lock hash differs or `node_modules` is missing |
+| `fail` | Abort before swapping files |
+| `auto` | After file swap, run `npm ci --omit=dev` (or `npm install` without lockfile) on the server |
+
+```json
+"installDeps": "auto"
+```
+
+**Rollback note:** code rollback restores `src` / root files from `*.old` only. `node_modules` is **not** reverted. After rollback, old code may still run against the newest installed dependencies.
+
 ## Manual test checklist
 
 - [ ] Add project, pick folder + SSH key, save

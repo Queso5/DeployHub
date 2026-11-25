@@ -1,3 +1,9 @@
+import { parseInstallDepsMode } from './backendDeps'
+
+function parseInstallDepsFromConfig(raw: unknown, label: string) {
+  return parseInstallDepsMode(raw, label)
+}
+
 function basename(p: string): string {
   const t = p.replace(/[/\\]+$/, '')
   const i = Math.max(t.lastIndexOf('/'), t.lastIndexOf('\\'))
@@ -20,6 +26,8 @@ export interface BackendHealthConfig {
   expectStatus?: number
 }
 
+export type InstallDepsMode = 'warn' | 'auto' | 'fail'
+
 export interface BackendItem {
   local: string
   /** Absolute server path — backend root (package.json, sourceFolder, etc.). */
@@ -27,6 +35,8 @@ export interface BackendItem {
   pm2: string
   sourceFolder: string
   health?: BackendHealthConfig
+  /** warn (default): log only. auto: npm ci/install after file swap. fail: block deploy if deps changed. */
+  installDeps?: InstallDepsMode
 }
 
 export interface DeployConfig {
@@ -108,7 +118,8 @@ export function parseDeployConfigJson(text: string): DeployConfig {
             httpUrl: b.health.httpUrl,
             expectStatus: b.health.expectStatus
           }
-        : undefined
+        : undefined,
+      installDeps: parseInstallDepsFromConfig((b as { installDeps?: unknown }).installDeps, b.local ?? 'unknown')
     }))
   }
 }

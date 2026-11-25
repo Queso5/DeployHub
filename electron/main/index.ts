@@ -494,6 +494,9 @@ ipcMain.handle(
     } catch (ex) {
       const msg = (ex as Error).message
       if (msg.includes('Health check failed')) stage = 'Health check'
+      if (msg.includes('Dependencies:') || msg.includes('Dependencies install failed')) {
+        stage = 'Dependencies'
+      }
       sendLog('✖ ' + msg)
       recordHistory('failed', msg)
       notifyDeployFailure(displayName, stage, msg)

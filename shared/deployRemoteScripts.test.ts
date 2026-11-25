@@ -4,6 +4,7 @@ import {
   assertValidRemotePath,
   buildBackendInstallScript,
   buildFrontendInstallScript,
+  buildInstallDepsScript,
   buildRestartScript,
   quoteShellSingle
 } from './deployRemoteScripts'
@@ -54,6 +55,20 @@ describe('buildBackendInstallScript', () => {
     })
     expect(script).toMatchSnapshot()
     expect(script).toContain('umask 077')
+  })
+})
+
+describe('buildInstallDepsScript', () => {
+  it('uses npm ci when lockfile exists', () => {
+    const script = buildInstallDepsScript({ backendRoot: '/var/www/api', hasLockFile: true })
+    expect(script).toContain('npm ci')
+    expect(script).toMatchSnapshot()
+  })
+
+  it('uses npm install without lockfile', () => {
+    const script = buildInstallDepsScript({ backendRoot: '/var/www/api', hasLockFile: false })
+    expect(script).toContain('npm install')
+    expect(script).not.toContain('npm ci')
   })
 })
 

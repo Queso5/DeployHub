@@ -15,7 +15,8 @@ import {
   BACKEND_RESTORE_EXIT_NO_PREVIOUS,
   buildBackendInstallScript,
   buildBackendRestoreScript,
-  buildFrontendInstallScript
+  buildFrontendInstallScript,
+  buildInstallDepsScript
 } from './deployRemoteScripts'
 
 const isWin = process.platform === 'win32'
@@ -211,6 +212,35 @@ describe.skipIf(isWin)('deployRemoteScripts exec (bash)', () => {
     expect(run.status).not.toBe(0)
     expect(snapshotBackend(server)).toEqual(before)
     expect(!existsSync(tgz)).toBe(true)
+    rmSync(work, { recursive: true, force: true })
+  })
+
+  it('install deps script runs npm shim', () => {
+    const work = mkdtempSync(join(tmpdir(), 'deployhub-exec-npm-'))
+    const server = join(work, 'server')
+    const shimDir = join(work, 'bin')
+    mkdirSync(server, { recursive: true })
+    mkdirSync(shimDir, { recursive: true })
+    const log = join(work, 'npm.log')
+    const npmShim = join(shimDir, 'npm')
+    writeFileSync(
+      npmShim,
+      `#!/usr/bin/env bash
+echo "$*" >> '${log.replace(/'/g, `'\\''`)}'
+exit 0
+`,
+      { mode: 0o755 }
+    )
+    writeFileSync(join(server, 'package-lock.json'), '{}\n')
+    const script = buildInstallDepsScript({ backendRoot: server, hasLockFile: true })
+    const run = runBash(script, { ...process.env, PATH: `${shimDir}:${process.env.PATH ?? ''}` })
+    expect(run.status).toBe(0)
+    expect(readFileSync(log, 'utf8')).toContain('ci')
+    const scriptInstall = buildInstallDepsScript({ backendRoot: server, hasLockFile: false })
+    rmSync(log, { force: true })
+    const run2 = runBash(scriptInstall, { ...process.env, PATH: `${shimDir}:${process.env.PATH ?? ''}` })
+    expect(run2.status).toBe(0)
+    expect(readFileSync(log, 'utf8')).toContain('install')
     rmSync(work, { recursive: true, force: true })
   })
 

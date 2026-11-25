@@ -242,6 +242,29 @@ export function buildCurlHttpStatusScript(url: string): string {
   return `curl -fsS -o /dev/null -w '%{http_code}' --max-time 5 ${quoteShellSingle(url)}`
 }
 
+export type InstallDepsScriptOpts = {
+  backendRoot: string
+  hasLockFile: boolean
+}
+
+/** Runs npm ci/install with optional timeout 900s. shellInit is applied by DeployEngine.execRemote. */
+export function buildInstallDepsScript(opts: InstallDepsScriptOpts): string {
+  const root = quoteShellSingle(opts.backendRoot.replace(/\/+$/, ''))
+  const npmInner = opts.hasLockFile
+    ? 'npm ci --omit=dev --no-audit --no-fund'
+    : 'npm install --omit=dev --no-audit --no-fund'
+  const npmQuoted = quoteShellSingle(npmInner)
+  return [
+    'set -e',
+    'cd ' + root,
+    'if command -v timeout >/dev/null 2>&1; then',
+    '  timeout 900 bash -lc ' + npmQuoted,
+    'else',
+    '  bash -lc ' + npmQuoted,
+    'fi'
+  ].join('\n')
+}
+
 const POSIX_ABS = /^\/([^/\0]+(\/[^/\0]+)*)?\/?$/
 
 export function assertValidRemotePath(path: string, label: string): void {

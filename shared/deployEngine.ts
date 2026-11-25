@@ -1,4 +1,3 @@
-import { createHash } from 'crypto'
 import { createReadStream, existsSync, unlinkSync, readFileSync, statSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
@@ -17,9 +16,18 @@ import {
   buildBackendRestoreScript,
   buildCurlHttpStatusScript,
   buildFrontendInstallScript,
+  buildInstallDepsScript,
   buildRestartScript,
   quoteShellSingle
 } from './deployRemoteScripts'
+import {
+  buildRemoteDepProbeScript,
+  depsManifestChanged,
+  effectiveInstallDepsMode,
+  localBackendDepHashes,
+  parseRemoteDepProbe,
+  type RemoteDepSnapshot
+} from './backendDeps'
 import {
   evaluatePm2Health,
   findPm2ProcessesByName,
@@ -35,6 +43,17 @@ export interface DeployConnectionSettings {
 }
 
 type Job = { label: string; localArchive: string; script: (tmp: string) => string }
+
+type PreparedBackend = {
+  backend: BackendItem
+  rootFiles: string[]
+  localArchive: string
+  label: string
+  target: string
+  script: (tmp: string) => string
+  depsChangedBeforeSwap: boolean
+  hasLockFile: boolean
+}
 
 export class DeployEngine {
   private readonly tempFiles: string[] = []
@@ -294,27 +313,55 @@ export class DeployEngine {
     }
   }
 
-  private async checkPackageJson(ssh: Client, b: BackendItem): Promise<void> {
-    const localFile = join(this.projectDir, b.local, 'package.json')
-    if (!existsSync(localFile)) return
+  private async fetchRemoteDepSnapshot(ssh: Client, remoteRoot: string): Promise<RemoteDepSnapshot> {
+    const out = await this.execRemote(ssh, buildRemoteDepProbeScript(remoteRoot))
+    return parseRemoteDepProbe(out)
+  }
 
-    const text = readFileSync(localFile, 'utf8').replace(/\r\n/g, '\n')
-    const localHash = createHash('sha256').update(text, 'utf8').digest('hex').toLowerCase()
+  private async measureBackendDepsChanged(ssh: Client, b: BackendItem): Promise<boolean> {
+    const localRoot = join(this.projectDir, b.local)
+    if (!existsSync(join(localRoot, 'package.json'))) return false
+    const local = localBackendDepHashes(localRoot)
+    const remote = await this.fetchRemoteDepSnapshot(ssh, this.resolveItemRemotePath(b))
+    return depsManifestChanged(local, remote)
+  }
 
-    const remoteFile = this.q(this.resolveItemRemotePath(b) + '/package.json')
-    const script = `f=${remoteFile}; if [ -f "$f" ]; then tr -d '\\r' < "$f" | sha256sum | cut -d' ' -f1; fi`
-    const remoteHash = (await this.execRemote(ssh, script)).trim()
+  private async enforceInstallDepsBeforeSwap(ssh: Client, b: BackendItem, changed: boolean): Promise<void> {
+    if (effectiveInstallDepsMode(b.installDeps) !== 'fail' || !changed) return
+    throw new Error(
+      `Dependencies: package.json/lock changed or node_modules missing for '${b.local}'; run npm install on the server or set installDeps to "auto".`
+    )
+  }
 
-    if (remoteHash.length > 0 && remoteHash !== localHash) {
-      this.log(
-        `⚠ ${b.local}: package.json differs from the server's. If you added dependencies, run 'npm install' on the server.`
-      )
+  private logInstallDepsWarn(b: BackendItem, changed: boolean): void {
+    if (effectiveInstallDepsMode(b.installDeps) !== 'warn' || !changed) return
+    this.log(
+      `⚠ ${b.local}: package.json or package-lock.json differs from the server, or node_modules is missing. If you added dependencies, run 'npm install' on the server.`
+    )
+  }
+
+  /** NOTE: Code rollback via buildBackendRestoreScript does not revert node_modules on the server. */
+  private async runAutoInstallDeps(
+    ssh: Client,
+    b: BackendItem,
+    rootFiles: readonly string[],
+    hasLockFile: boolean
+  ): Promise<void> {
+    if (effectiveInstallDepsMode(b.installDeps) !== 'auto') return
+    const remoteRoot = this.resolveItemRemotePath(b)
+    this.log('Installing backend dependencies (this can take a few minutes)…')
+    try {
+      await this.execRemote(ssh, buildInstallDepsScript({ backendRoot: remoteRoot, hasLockFile }))
+    } catch (ex) {
+      const rollbackReport = await this.rollbackBackendWithReport(ssh, b, rootFiles)
+      throw new Error(`Dependencies install failed for '${b.local}': ${(ex as Error).message}. ${rollbackReport}`)
     }
   }
 
   async uploadAndRestart(): Promise<void> {
     try {
       const jobs: Job[] = []
+      const backendPlans: PreparedBackend[] = []
 
       for (const f of this.cfg.frontends) {
         this.log(`▶ Packing ${f.local}/${f.distFolder}`)
@@ -344,9 +391,15 @@ export class DeployEngine {
         this.log(`▶ Packing ${b.local} (${packLabel})`)
         const archive = await this.packAsync(backendDir, b.sourceFolder, ...rootFiles)
         const target = this.resolveItemRemotePath(b)
-        jobs.push({
-          label: `backend ${b.local} → ${target}`,
+        const localHashes = localBackendDepHashes(backendDir)
+        backendPlans.push({
+          backend: b,
+          rootFiles,
           localArchive: archive,
+          label: `backend ${b.local} → ${target}`,
+          target,
+          hasLockFile: localHashes.hasLockFile,
+          depsChangedBeforeSwap: false,
           script: (tmp) =>
             buildBackendInstallScript({
               target,
@@ -386,9 +439,38 @@ export class DeployEngine {
               }
             }
 
-            for (const b of this.cfg.backends) {
-              await this.checkPackageJson(ssh, b)
-              const backendDir = this.resolveItemRemotePath(b)
+            for (const plan of backendPlans) {
+              const b = plan.backend
+              plan.depsChangedBeforeSwap = await this.measureBackendDepsChanged(ssh, b)
+              await this.enforceInstallDepsBeforeSwap(ssh, b, plan.depsChangedBeforeSwap)
+              this.logInstallDepsWarn(b, plan.depsChangedBeforeSwap)
+
+              const remoteTmp = `/tmp/deployhub_${randomBytes(16).toString('hex')}.tgz`
+              const kb = Math.floor(statSync(plan.localArchive).size / 1024)
+              this.log(`↑ Uploading ${plan.label} (${kb} KB)`)
+              try {
+                await this.sftpUpload(ssh, plan.localArchive, remoteTmp)
+              } catch (uploadErr) {
+                await this.removeRemoteFile(ssh, remoteTmp).catch(() => {})
+                throw uploadErr
+              }
+              this.log(`⚙ Installing ${plan.label}`)
+              try {
+                await this.execRemote(ssh, plan.script(remoteTmp))
+              } catch (installErr) {
+                await this.removeRemoteFile(ssh, remoteTmp).catch(() => {})
+                throw installErr
+              }
+
+              if (plan.depsChangedBeforeSwap) {
+                await this.runAutoInstallDeps(ssh, b, plan.rootFiles, plan.hasLockFile)
+              }
+            }
+
+            for (const plan of backendPlans) {
+              const b = plan.backend
+              const backendDir = plan.target
+              const rootFiles = plan.rootFiles
               const beforeList = await this.fetchPm2List(ssh)
               if (findPm2ProcessesByName(beforeList, b.pm2).length) {
                 this.log(
@@ -402,9 +484,6 @@ export class DeployEngine {
                 const clean = stripAnsi(line).replace(/\r$/, '')
                 if (clean.trim().length > 0) this.log(clean)
               }
-              const rootFiles = DeployEngine.BACKEND_ROOT_FILES.filter((file) =>
-                existsSync(join(this.projectDir, b.local, file))
-              )
               await this.verifyBackendHealth(ssh, b, rootFiles, beforeList)
             }
 
