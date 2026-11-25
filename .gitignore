@@ -7,6 +7,15 @@ out/
 # Vite / bundler
 dist/
 
+# TypeScript / tooling emit alongside sources (edit .ts/.tsx only)
+shared/**/*.js
+shared/**/*.d.ts
+electron/**/*.js
+electron/**/*.d.ts
+src/**/*.js
+src/**/*.d.ts
+!src/vite-env.d.ts
+
 # electron-builder installers (see package.json "directories.output")
 release/
 release-dist/

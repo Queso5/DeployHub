@@ -1,22 +1,13 @@
-import { useCallback, useEffect, useId, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { SshKeyAlgorithm } from '@shared/types'
+import { Icon } from './Icon'
 import { Modal, ModalActions } from './Modal'
 import { Spinner } from './Spinner'
+import { SshKeyDetail } from './SshKeyDetail'
+import type { KeyRow } from './sshKeyTypes'
 import { TrustedHostsPanel } from './TrustedHostsPanel'
-
-type KeyRow = {
-  id: string
-  name: string
-  algorithm: SshKeyAlgorithm
-  privateKeyPath: string
-  publicKeyPath: string
-  projects: string[]
-  passphraseProtected: boolean
-  keyAvailable: boolean
-  lastTestAt?: string | null
-  lastTestStatus?: string | null
-  lastTestHost?: string | null
-}
+import { DetailEmpty, DetailPane, ListPane, ListRow, SplitView } from './SplitView'
+import { EXIT_DUR_FAST_MS, useDelayedUnmount } from '../useDelayedUnmount'
 
 type TestResult = {
   status: string
@@ -32,7 +23,24 @@ type TestResult = {
   errorMessage: string | null
 }
 
-export function SshKeysPage({ onLog }: { onLog: (line: string) => void }) {
+function keyAlgorithmLabel(algorithm: SshKeyAlgorithm): string {
+  return algorithm === 'ed25519' ? 'Ed25519' : 'RSA 4096'
+}
+
+function keySubtitle(k: KeyRow): string {
+  const short = k.privateKeyPath.split(/[/\\]/).pop() || k.privateKeyPath
+  return `${keyAlgorithmLabel(k.algorithm)} · ${short}`
+}
+
+type SshKeysPageProps = {
+  onLog: (line: string) => void
+  listWidth: number
+  onListWidthChange: (w: number) => void
+  onResizing?: (active: boolean) => void
+  onListWidthCommit?: (w: number) => void
+}
+
+export function SshKeysPage({ onLog, listWidth, onListWidthChange, onResizing, onListWidthCommit }: SshKeysPageProps) {
   const [keys, setKeys] = useState<KeyRow[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [generateOpen, setGenerateOpen] = useState(false)
@@ -47,7 +55,7 @@ export function SshKeysPage({ onLog }: { onLog: (line: string) => void }) {
 
   const refresh = useCallback(async () => {
     const r = await window.deployHub.sshKeys.list()
-    setKeys(r.keys as KeyRow[])
+    setKeys(r.keys as unknown as KeyRow[])
   }, [])
 
   useEffect(() => {
@@ -56,167 +64,144 @@ export function SshKeysPage({ onLog }: { onLog: (line: string) => void }) {
 
   const selected = keys.find((k) => k.id === selectedId) ?? null
 
-  const loadDetails = async (id: string) => {
-    try {
-      const d = await window.deployHub.sshKeys.getDetails(id)
-      setDetails({ publicKeyLine: d.publicKeyLine, fingerprintDisplay: d.fingerprintDisplay })
-    } catch (ex) {
-      onLog('✖ ' + (ex as Error).message)
-      setDetails(null)
-    }
-  }
-
   useEffect(() => {
-    if (selectedId) loadDetails(selectedId)
-    else setDetails(null)
-  }, [selectedId])
-
-  const onKeyListNavigate = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (!keys.length) return
-    const idx = keys.findIndex((k) => k.id === selectedId)
-    let next = idx >= 0 ? idx : 0
-    if (e.key === 'ArrowDown') {
-      e.preventDefault()
-      next = Math.min(keys.length - 1, idx < 0 ? 0 : idx + 1)
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault()
-      next = Math.max(0, idx <= 0 ? 0 : idx - 1)
-    } else if (e.key === 'Home') {
-      e.preventDefault()
-      next = 0
-    } else if (e.key === 'End') {
-      e.preventDefault()
-      next = keys.length - 1
-    } else {
+    let cancelled = false
+    if (!selectedId) {
+      setDetails(null)
       return
     }
-    setSelectedId(keys[next].id)
+    void (async () => {
+      try {
+        const d = await window.deployHub.sshKeys.getDetails(selectedId)
+        if (cancelled) return
+        setDetails({ publicKeyLine: d.publicKeyLine, fingerprintDisplay: d.fingerprintDisplay })
+      } catch (ex) {
+        if (cancelled) return
+        onLog('✖ ' + (ex as Error).message)
+        setDetails(null)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [selectedId, onLog])
+
+  const deleteSelected = useCallback(async () => {
+    if (!selected) return
+    if (!confirm(`Remove SSH key "${selected.name}"?`)) return
+    try {
+      await window.deployHub.sshKeys.delete(selected.id, true)
+      onLog(`Removed key "${selected.name}".`)
+      setSelectedId(null)
+      await refresh()
+    } catch (ex) {
+      onLog('✖ ' + (ex as Error).message)
+    }
+  }, [onLog, refresh, selected])
+
+  const openTestModal = useCallback(() => setTestOpen(true), [])
+  const listOptionIds = keys.map((k) => k.id)
+
+  const { mounted: generateMounted, closing: generateClosing } = useDelayedUnmount(generateOpen, EXIT_DUR_FAST_MS)
+  const { mounted: importMounted, closing: importClosing } = useDelayedUnmount(importOpen, EXIT_DUR_FAST_MS)
+  const { mounted: testMounted, closing: testClosing } = useDelayedUnmount(testOpen, EXIT_DUR_FAST_MS)
+  const testModalPayloadRef = useRef({ keyId: '', keyName: '' })
+  if (testOpen && selected) {
+    testModalPayloadRef.current = { keyId: selected.id, keyName: selected.name }
   }
 
   return (
     <>
-      <div className="toolbar">
-        <button type="button" className="btn btn-primary" onClick={() => setGenerateOpen(true)}>
-          Generate new key
-        </button>
-        <button type="button" className="btn" onClick={() => setImportOpen(true)}>
-          Import existing key
-        </button>
-        <button type="button" className="btn" disabled={!selected} onClick={() => setTestOpen(true)}>
-          Test connection
-        </button>
-      </div>
-
-      <div className="cards">
-      <div className="ssh-key-layout">
-        <div
-          className="ssh-key-list"
-          role="listbox"
-          aria-label="SSH keys"
-          tabIndex={keys.length ? 0 : -1}
-          onKeyDown={onKeyListNavigate}
-        >
-          {keys.length === 0 && (
-            <p className="empty-state">No SSH keys yet. Generate or import one to get started.</p>
-          )}
-          {keys.map((k) => (
-            <div
-              key={k.id}
-              id={`ssh-key-option-${k.id}`}
-              className={`card ssh-key-card${k.id === selectedId ? ' selected' : ''}`}
-              role="option"
-              aria-selected={k.id === selectedId}
-              onClick={() => setSelectedId(k.id)}
-            >
-              <div className="card-title" title={k.name}>
-                {k.name}
+      <SplitView
+        listWidth={listWidth}
+        onListWidthChange={onListWidthChange}
+        onResizing={onResizing}
+        onListWidthCommit={onListWidthCommit}
+        list={
+          <ListPane
+            ariaLabel="SSH keys"
+            selectedId={selectedId}
+            optionIds={listOptionIds}
+            onSelect={setSelectedId}
+            header={
+              <div className="list-pane-header-row">
+                <button type="button" className="btn btn-primary btn-compact" onClick={() => setGenerateOpen(true)}>
+                  <Icon name="key" />
+                  Generate
+                </button>
+                <button type="button" className="btn btn-compact" onClick={() => setImportOpen(true)}>
+                  <Icon name="download" />
+                  Import
+                </button>
               </div>
-              <div
-                className="card-path"
-                title={`${k.algorithm === 'ed25519' ? 'Ed25519' : 'RSA 4096'} · ${k.privateKeyPath}`}
-              >
-                {k.algorithm === 'ed25519' ? 'Ed25519' : 'RSA 4096'} · {k.privateKeyPath}
-              </div>
-              <div className="ssh-key-meta">
-                <span>{k.passphraseProtected ? 'Protected' : 'Not protected'}</span>
-                <span>{k.keyAvailable ? 'Available' : 'Missing file'}</span>
-                {k.projects.length > 0 && <span>{k.projects.length} project(s)</span>}
-                {k.lastTestAt && (
-                  <span>
-                    Last test: {k.lastTestStatus} ({k.lastTestHost})
-                  </span>
-                )}
-              </div>
-            </div>
-          ))}
-        </div>
-
-        {selected && (
-          <div className="card ssh-key-detail">
-            <h3 title={selected.name}>{selected.name}</h3>
-            <p className="card-path" title={selected.privateKeyPath}>
-              {selected.privateKeyPath}
-            </p>
-            <p>Projects: {selected.projects.length ? selected.projects.join(', ') : '—'}</p>
-            {details && (
-              <div className="form-grid">
-                <label htmlFor={detailFpId}>
-                  Public key fingerprint
-                  <input
-                    id={detailFpId}
-                    readOnly
-                    title={details.fingerprintDisplay}
-                    value={details.fingerprintDisplay}
-                  />
-                </label>
-                <label htmlFor={detailPubId}>
-                  Public key (authorized_keys)
-                  <textarea id={detailPubId} readOnly rows={3} value={details.publicKeyLine} />
-                </label>
-                <div className="card-actions">
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => navigator.clipboard.writeText(details.publicKeyLine)}
-                  >
-                    Copy public key
-                  </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => window.deployHub.sshKeys.openFolder(selected.id)}
-                  >
-                    Open key folder
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-danger"
-                    onClick={async () => {
-                      if (!confirm(`Remove SSH key "${selected.name}"?`)) return
-                      try {
-                        await window.deployHub.sshKeys.delete(selected.id, true)
-                        onLog(`Removed key "${selected.name}".`)
-                        setSelectedId(null)
-                        await refresh()
-                      } catch (ex) {
-                        onLog('✖ ' + (ex as Error).message)
-                      }
-                    }}
-                  >
-                    Delete key
-                  </button>
-                </div>
+            }
+          >
+            {keys.length === 0 && (
+              <div className="empty-state">
+                <Icon name="key" size={32} className="empty-state-icon" />
+                <p>No SSH keys yet. Generate or import one to get started.</p>
               </div>
             )}
-          </div>
-        )}
-      </div>
+            {keys.map((k) => (
+              <ListRow
+                key={k.id}
+                id={k.id}
+                selected={k.id === selectedId}
+                title={k.name}
+                subtitle={keySubtitle(k)}
+                onSelectId={setSelectedId}
+                trailing={
+                  k.passphraseProtected ? (
+                    <span className="list-row-badge" data-tooltip="Passphrase protected">
+                      <Icon name="lock" />
+                      Protected
+                    </span>
+                  ) : undefined
+                }
+              />
+            ))}
+          </ListPane>
+        }
+        detail={
+          <DetailPane>
+            {selected ? (
+              <SshKeyDetail
+                key={selected.id}
+                selected={selected}
+                details={details}
+                fingerprintFieldId={detailFpId}
+                publicKeyFieldId={detailPubId}
+                onTest={openTestModal}
+                onDelete={deleteSelected}
+              />
+            ) : keys.length === 0 ? (
+              <DetailEmpty>
+                <Icon name="key" size={32} className="empty-state-icon" />
+                <div className="detail-empty-actions">
+                  <button type="button" className="btn btn-primary" onClick={() => setGenerateOpen(true)}>
+                    <Icon name="key" />
+                    Generate
+                  </button>
+                  <button type="button" className="btn" onClick={() => setImportOpen(true)}>
+                    <Icon name="download" />
+                    Import
+                  </button>
+                </div>
+              </DetailEmpty>
+            ) : (
+              <DetailEmpty>
+                <Icon name="key" size={32} className="empty-state-icon" />
+                <p>Select an SSH key.</p>
+              </DetailEmpty>
+            )}
+            <TrustedHostsPanel onLog={onLog} />
+          </DetailPane>
+        }
+      />
 
-      <TrustedHostsPanel onLog={onLog} />
-      </div>
-
-      {generateOpen && (
+      {generateMounted && (
         <GenerateKeyModal
+          closing={generateClosing}
           onClose={() => setGenerateOpen(false)}
           onDone={async (msg) => {
             onLog(msg)
@@ -225,8 +210,9 @@ export function SshKeysPage({ onLog }: { onLog: (line: string) => void }) {
           }}
         />
       )}
-      {importOpen && (
+      {importMounted && (
         <ImportKeyModal
+          closing={importClosing}
           onClose={() => setImportOpen(false)}
           onDone={async (msg) => {
             onLog(msg)
@@ -235,10 +221,11 @@ export function SshKeysPage({ onLog }: { onLog: (line: string) => void }) {
           }}
         />
       )}
-      {testOpen && selected && (
+      {testMounted && (
         <TestConnectionModal
-          keyId={selected.id}
-          keyName={selected.name}
+          closing={testClosing}
+          keyId={testModalPayloadRef.current.keyId}
+          keyName={testModalPayloadRef.current.keyName}
           onClose={() => setTestOpen(false)}
           onLog={onLog}
           onDone={() => {
@@ -253,10 +240,12 @@ export function SshKeysPage({ onLog }: { onLog: (line: string) => void }) {
 
 function GenerateKeyModal({
   onClose,
-  onDone
+  onDone,
+  closing
 }: {
   onClose: () => void
   onDone: (msg: string) => void
+  closing?: boolean
 }) {
   const [name, setName] = useState('')
   const [algorithm, setAlgorithm] = useState<SshKeyAlgorithm>('ed25519')
@@ -308,7 +297,7 @@ function GenerateKeyModal({
   }
 
   return (
-    <Modal title="Generate SSH key" onClose={onClose} wide dismissible={!busy}>
+    <Modal title="Generate SSH key" onClose={onClose} wide dismissible={!busy} closing={closing}>
       {!success ? (
         <>
           <div className="form-grid">
@@ -411,7 +400,15 @@ function GenerateKeyModal({
   )
 }
 
-function ImportKeyModal({ onClose, onDone }: { onClose: () => void; onDone: (msg: string) => void }) {
+function ImportKeyModal({
+  onClose,
+  onDone,
+  closing
+}: {
+  onClose: () => void
+  onDone: (msg: string) => void
+  closing?: boolean
+}) {
   const [path, setPath] = useState('')
   const [name, setName] = useState('')
   const [pass, setPass] = useState('')
@@ -481,7 +478,7 @@ function ImportKeyModal({ onClose, onDone }: { onClose: () => void; onDone: (msg
   }
 
   return (
-    <Modal title="Import SSH key" onClose={onClose} wide dismissible={!busy}>
+    <Modal title="Import SSH key" onClose={onClose} wide dismissible={!busy} closing={closing}>
       <div className="form-grid">
         <label htmlFor={idPath}>
           Private key file
@@ -494,10 +491,14 @@ function ImportKeyModal({ onClose, onDone }: { onClose: () => void; onDone: (msg
         </label>
         {formatHint && (
           <p
-            className={formatHintError ? 'callout callout-danger' : 'callout callout-info'}
+            className={`callout callout-with-icon ${formatHintError ? 'callout-danger' : 'callout-info'}`}
             role={formatHintError ? 'alert' : 'status'}
           >
-            {formatHint}
+            <Icon
+              name={formatHintError ? 'error' : 'info'}
+              className={`callout-icon ${formatHintError ? 'callout-icon-error' : 'callout-icon-info'}`}
+            />
+            <span>{formatHint}</span>
           </p>
         )}
         <label htmlFor={idName}>
@@ -543,13 +544,15 @@ function TestConnectionModal({
   keyName,
   onClose,
   onDone,
-  onLog
+  onLog,
+  closing
 }: {
   keyId: string
   keyName: string
   onClose: () => void
   onDone: () => void
   onLog: (line: string) => void
+  closing?: boolean
 }) {
   const [host, setHost] = useState('')
   const [port, setPort] = useState(22)
@@ -594,7 +597,7 @@ function TestConnectionModal({
   }
 
   return (
-    <Modal title={`Test connection — ${keyName}`} onClose={onClose} wide dismissible={!busy}>
+    <Modal title={`Test connection — ${keyName}`} onClose={onClose} wide dismissible={!busy} closing={closing}>
       <div className="form-grid">
         <label htmlFor={idHost}>
           Host
@@ -613,16 +616,26 @@ function TestConnectionModal({
           <input id={idPass} type="password" value={pass} onChange={(e) => setPass(e.target.value)} />
         </label>
       </div>
-      {result && (
-        <div
-          className={`callout test-result status-${result.status} ${
-            result.status === 'connected'
-              ? 'callout-info'
-              : result.status === 'host_key_unknown' || result.status === 'host_key_mismatch'
-                ? 'callout-warning'
-                : 'callout-danger'
-          }`}
-        >
+      {result &&
+        (() => {
+          const isConnected = result.status === 'connected'
+          const isHostKeyIssue =
+            result.status === 'host_key_unknown' || result.status === 'host_key_mismatch'
+          const toneClass = isConnected
+            ? 'callout-info'
+            : isHostKeyIssue
+              ? 'callout-warning'
+              : 'callout-danger'
+          const iconName = isConnected ? 'success' : isHostKeyIssue ? 'alert-triangle' : 'error'
+          const iconClass = isConnected
+            ? 'callout-icon-success'
+            : isHostKeyIssue
+              ? 'callout-icon-warning'
+              : 'callout-icon-error'
+          return (
+        <div className={`callout test-result callout-with-icon status-${result.status} ${toneClass}`}>
+          <Icon name={iconName} className={`callout-icon ${iconClass}`} />
+          <div className="callout-body">
           <p>
             <strong>Status:</strong> {result.status}
           </p>
@@ -660,8 +673,10 @@ function TestConnectionModal({
               Replace trusted fingerprint…
             </button>
           )}
+          </div>
         </div>
-      )}
+          )
+        })()}
       <ModalActions>
         <button type="button" className="btn" onClick={onClose}>
           Close

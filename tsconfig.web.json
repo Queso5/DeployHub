@@ -2,10 +2,9 @@
   "compilerOptions": {
     "composite": true,
     "jsx": "react-jsx",
-    "baseUrl": ".",
     "paths": {
-      "@shared/*": ["shared/*"],
-      "@renderer/*": ["src/*"]
+      "@shared/*": ["./shared/*"],
+      "@renderer/*": ["./src/*"]
     },
     "target": "ESNext",
     "module": "ESNext",
@@ -14,5 +13,6 @@
     "skipLibCheck": true,
     "esModuleInterop": true
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx"]
+  "include": ["src/**/*.ts", "src/**/*.tsx", "electron/preload/index.ts", "shared/**/*.ts"],
+  "exclude": ["shared/**/*.test.ts", "src/**/*.test.ts"]
 }

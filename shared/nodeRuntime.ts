@@ -85,7 +85,7 @@ export async function downloadAndInstallNode(
 
   const body = response.body
   if (!body) throw new Error('Empty download response')
-  await pipeline(body as NodeJS.ReadableStream, createWriteStream(zipPath))
+  await pipeline(body as unknown as NodeJS.ReadableStream, createWriteStream(zipPath))
 
   const extractRoot = join(tmpdir(), `deployhub_node_extract_${Date.now()}`)
   mkdirSync(extractRoot, { recursive: true })

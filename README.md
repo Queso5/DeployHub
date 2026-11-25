@@ -1,5 +1,7 @@
 # DeployHub (Electron)
 
+> **Platform:** DeployHub’s desktop app is **Windows-only** for now. Frontend builds run through **`cmd.exe`**, and optional in-app Node installs use **Windows x64 zip** downloads from nodejs.org. Linux/macOS builds are not supported yet.
+
 One-click deploy: pick project → pick branch → Deploy.
 
 Flow: git checkout/pull → npm run build (frontends) → pack → SFTP upload → install → pm2 restart → live logs.
@@ -9,10 +11,27 @@ This is an Electron + React port of the WinUI 3 app in `C:\Users\Tejas\Desktop\D
 ## Prerequisites
 
 - **Git** and **Node/npm** on PATH (or use in-app **Download Node** for frontend builds only)
+- **Docker Desktop** (optional) for one-command verify/test/build — see [Docker](#docker)
 - **tar** (included on Windows 10+)
 - SSH private key (`.pem`, OpenSSH, or `.ppk`; encrypted `.ppk` works best with [PuTTY puttygen](https://www.putty.org/) on PATH)
 - Or generate/import keys under **SSH Keys** in the app (`%AppData%\DeployHub\ssh-keys\`)
 - Each repo needs `deploy.config.json` in the project root (see `resources/deploy.config.example.json`)
+
+## Docker
+
+Requires [Docker Desktop](https://www.docker.com/products/docker-desktop/) (Engine running).
+
+| Goal | Command |
+|------|---------|
+| Verify project (install in container, test, build) | `docker compose up --build` or `npm run docker:run` |
+| Windows: verify + open the app | `.\run.ps1` |
+| Linux / WSL: verify + dev in Docker | `./run.sh` |
+| Dev only (profile) | `npm run docker:dev` |
+| Interactive shell in the image | `npm run docker:shell` |
+
+**Windows note:** The Electron window uses native Windows binaries. Docker runs **tests and production build** reliably for every clone; `.\run.ps1` runs that verify step, then `npm run dev` on the host when Node.js is installed. You do not need a global Node install just to confirm the repo — `docker compose up --build` is enough.
+
+**Linux / WSL:** Set `DISPLAY` (WSLg on Windows 11 sets this automatically) for a visible UI in the `dev` profile, or use `xvfb` headless when it is unset.
 
 ## Develop
 
@@ -37,9 +56,9 @@ npm run dist
 
 ## What the server install never touches
 
-**Backend:** `.env`, `uploads`, `shared`, `node_modules`, `package.json` — only `src` is replaced (`src.old` kept for rollback).
+**Backend:** `.env`, `uploads`, `shared`, `node_modules` are left alone. Deploy replaces `src`, `package.json`, `package-lock.json`, and `server.js` (each previous copy kept as `*.old` / `src.old` for rollback).
 
-**Frontend:** remote folder is emptied and replaced with `dist` contents.
+**Frontend:** the `dist` folder under each remote frontend path is replaced (`dist.old` kept for rollback); other files in that remote folder are not removed.
 
 ## Manual test checklist
 

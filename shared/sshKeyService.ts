@@ -63,19 +63,25 @@ export function generateSshKey(params: GenerateKeyParams, existing: SshKeyRecord
     throw new Error('Passphrase must be at least 8 characters when set.')
   }
 
-  const isRsa = params.algorithm === 'rsa4096'
-  const { publicKey, privateKey } = generateKeyPairSync(isRsa ? 'rsa' : 'ed25519', {
-    modulusLength: isRsa ? 4096 : undefined,
-    publicKeyEncoding: { type: 'spki', format: 'pem' },
-    privateKeyEncoding: passphrase
-      ? {
-          type: 'pkcs8',
-          format: 'pem',
-          cipher: 'aes-256-cbc',
-          passphrase
-        }
-      : { type: 'pkcs8', format: 'pem' }
-  })
+  const keyEncoding = passphrase
+    ? {
+        type: 'pkcs8' as const,
+        format: 'pem' as const,
+        cipher: 'aes-256-cbc' as const,
+        passphrase
+      }
+    : { type: 'pkcs8' as const, format: 'pem' as const }
+  const { publicKey, privateKey } =
+    params.algorithm === 'rsa4096'
+      ? generateKeyPairSync('rsa', {
+          modulusLength: 4096,
+          publicKeyEncoding: { type: 'spki', format: 'pem' },
+          privateKeyEncoding: keyEncoding
+        })
+      : generateKeyPairSync('ed25519', {
+          publicKeyEncoding: { type: 'spki', format: 'pem' },
+          privateKeyEncoding: keyEncoding
+        })
 
   writeFileSync(paths.privatePath, privateKey, { encoding: 'utf8', mode: 0o600 })
   try {
@@ -178,6 +184,9 @@ export async function importSshKey(
   if (!stat.isFile()) throw new Error('Selected path is not a file.')
 
   const validation = await validatePrivateKeyFile(params.sourcePath, params.passphrase ?? '')
+  if (validation.algorithm === 'unsupported') {
+    throw new Error('Key type is not Ed25519 or RSA.')
+  }
   const slug = sanitizeKeySlug(name)
   const paths = managedKeyFilePaths(slug, validation.algorithm)
 

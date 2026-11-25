@@ -1,4 +1,4 @@
-import { ipcMain, dialog, shell, BrowserWindow } from 'electron'
+import { ipcMain, dialog, shell, BrowserWindow, type BaseWindow } from 'electron'
 import { existsSync } from 'fs'
 import type { AppSettings, SshKeyRecord } from '@shared/models'
 import { loadSettingsFromDisk, saveSettingsToDisk } from '@shared/settingsStore'
@@ -16,7 +16,6 @@ import { loadPrivateKeyForSsh2 } from '@shared/ppkKey'
 import { publicKeyOpenSshLine } from '@shared/opensshFormat'
 import { projectsUsingKey } from '@shared/projectKeys'
 import { hostId } from '@shared/hostKey'
-import type { BrowserWindow } from 'electron'
 
 type ProtectFn = (plain: string) => string | null
 type UnprotectFn = (stored: string | null | undefined) => string
@@ -73,14 +72,15 @@ export function registerSshIpcHandlers(
   )
 
   ipcMain.handle('dialog:openPrivateKeyFile', async () => {
-    const parent = getWindow() ?? BrowserWindow.getFocusedWindow() ?? undefined
-    const r = await dialog.showOpenDialog(parent, {
+    const parent = (getWindow() ?? BrowserWindow.getFocusedWindow()) as BaseWindow | null
+    const opts: Electron.OpenDialogOptions = {
       properties: ['openFile'],
       filters: [
         { name: 'SSH private keys', extensions: ['ppk', 'pem', 'key'] },
         { name: 'All files', extensions: ['*'] }
       ]
-    })
+    }
+    const r = parent ? await dialog.showOpenDialog(parent, opts) : await dialog.showOpenDialog(opts)
     return r.canceled ? null : r.filePaths[0] ?? null
   })
 
@@ -163,7 +163,6 @@ export function registerSshIpcHandlers(
     return {
       id: rec.id,
       name: rec.name,
-      algorithm: rec.algorithm,
       privateKeyPath: rec.privateKeyPath,
       publicKeyPath: rec.publicKeyPath,
       projects: projectsUsingKey(settings, id),
@@ -172,7 +171,8 @@ export function registerSshIpcHandlers(
       lastTestAt: rec.lastTestAt,
       lastTestStatus: rec.lastTestStatus,
       lastTestHost: rec.lastTestHost,
-      ...details
+      ...details,
+      algorithm: details?.algorithm ?? rec.algorithm
     }
   })
 

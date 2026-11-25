@@ -183,7 +183,7 @@ export async function testSshConnection(params: SshTestConnectionParams): Promis
           hostKeyAlgorithm: hostVerifier.state.hostKeyAlgorithm ?? null,
           trustStatus: 'mismatch',
           durationMs: Date.now() - started,
-          errorMessage: `Host key does not match saved fingerprint for ${id}.`
+          errorMessage: `Host key does not match saved fingerprint for ${hostId(base.host, base.port)}.`
         })
         return
       }
