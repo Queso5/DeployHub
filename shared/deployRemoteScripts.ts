@@ -77,9 +77,18 @@ export type BackendInstallScriptOpts = {
   tmpArchive: string
 }
 
+/** Exit code when health rollback runs but no `.old` backups exist (first deploy). */
+export const BACKEND_RESTORE_EXIT_NO_PREVIOUS = 3
+
 export function buildBackendInstallScript(opts: BackendInstallScriptOpts): string {
   const B = quoteShellSingle(opts.target.replace(/\/+$/, ''))
   const S = quoteShellSingle(opts.sourceFolder)
+  const rootArray =
+    opts.rootFiles.length > 0
+      ? 'ROOT_FILES=(' + opts.rootFiles.map((f) => quoteShellSingle(f)).join(' ') + ')'
+      : 'ROOT_FILES=()'
+
+  // Every root file in ROOT_FILES is required in the archive (deployEngine only packs present files).
   const lines = [
     'set -e',
     'umask 077',
@@ -87,51 +96,80 @@ export function buildBackendInstallScript(opts: BackendInstallScriptOpts): strin
     'S=' + S,
     'TMP=' + quoteShellSingle(opts.tmpArchive),
     UNSAFE_BACKEND_GUARD,
+    rootArray,
     'N=""',
-    'PREV_SRC_BK=""',
-    'finish() {',
-    '  ec=$?',
-    '  if [ "$ec" -ne 0 ] && [ -n "$PREV_SRC_BK" ] && [ -d "$PREV_SRC_BK/$S" ]; then',
-    '    rm -rf "$B/$S"',
-    '    mv "$PREV_SRC_BK/$S" "$B/$S" 2>/dev/null || true',
+    'PREV_OLD_BK=""',
+    'SWAPPED=()',
+    '',
+    'rollback_partial() {',
+    '  local i item',
+    '  i=$((${#SWAPPED[@]} - 1))',
+    '  while [ "$i" -ge 0 ]; do',
+    '    item="${SWAPPED[$i]}"',
+    '    if [ "$item" = "$S" ]; then',
+    '      rm -rf "$B/$S"',
+    '      [ -d "$B/$S.old" ] && mv "$B/$S.old" "$B/$S"',
+    '    else',
+    '      rm -f "$B/$item"',
+    '      [ -f "$B/$item.old" ] && mv "$B/$item.old" "$B/$item"',
+    '    fi',
+    '    i=$((i - 1))',
+    '  done',
+    '  if [ -n "$PREV_OLD_BK" ]; then',
+    '    [ -d "$PREV_OLD_BK/$S.old" ] && mv "$PREV_OLD_BK/$S.old" "$B/$S.old"',
+    '    for f in "${ROOT_FILES[@]}"; do',
+    '      [ -f "$PREV_OLD_BK/$f.old" ] && mv "$PREV_OLD_BK/$f.old" "$B/$f.old"',
+    '    done',
     '  fi',
+    '}',
+    '',
+    'on_exit() {',
+    '  local ec=$?',
+    '  if [ "$ec" -eq 0 ]; then',
+    '    return 0',
+    '  fi',
+    '  echo "backend install failed; rolling back partial swap" >&2',
+    '  rollback_partial',
     '  [ -n "$N" ] && rm -rf "$N"',
-    '  [ -n "$PREV_SRC_BK" ] && rm -rf "$PREV_SRC_BK"',
+    '  [ -n "$PREV_OLD_BK" ] && rm -rf "$PREV_OLD_BK"',
     '  [ -n "$TMP" ] && rm -f "$TMP"',
     '  exit "$ec"',
     '}',
-    'trap finish EXIT',
+    'trap on_exit EXIT',
+    '',
     'N=$(mktemp -d)',
     'tar -xzf "$TMP" -C "$N"',
-    `[ -d "$N/$S" ] || { echo "archive is missing $S"; exit 1; }`,
-    'if [ -d "$B/$S" ]; then',
-    '  PREV_SRC_BK=$(mktemp -d)',
-    '  mv "$B/$S" "$PREV_SRC_BK/$S"',
-    'fi',
+    `[ -d "$N/$S" ] || { echo "archive is missing $S" >&2; exit 1; }`,
+    'for f in "${ROOT_FILES[@]}"; do',
+    '  [ -f "$N/$f" ] || { echo "archive is missing $f" >&2; exit 1; }',
+    'done',
+    '',
+    'mkdir -p "$B"',
+    'PREV_OLD_BK=$(mktemp -d)',
+    '[ -e "$B/$S.old" ] && mv "$B/$S.old" "$PREV_OLD_BK/$S.old"',
+    'for f in "${ROOT_FILES[@]}"; do',
+    '  [ -f "$B/$f.old" ] && mv "$B/$f.old" "$PREV_OLD_BK/$f.old"',
+    'done',
+    '',
+    'if [ -d "$B/$S" ]; then mv "$B/$S" "$B/$S.old"; fi',
     'mv "$N/$S" "$B/$S"',
-    'rm -rf "$B/$S.old"',
-    'if [ -n "$PREV_SRC_BK" ] && [ -d "$PREV_SRC_BK/$S" ]; then',
-    '  mv "$PREV_SRC_BK/$S" "$B/$S.old"',
-    '  rm -rf "$PREV_SRC_BK"',
-    '  PREV_SRC_BK=""',
-    'fi'
-  ]
-
-  for (const file of opts.rootFiles) {
-    const qFile = quoteShellSingle(file)
-    lines.push(`[ -f "$N/${file}" ] || { echo "archive is missing ${file}"; exit 1; }`)
-    lines.push(`if [ -f "$B/${file}" ]; then mv "$B/${file}" "$B/${file}.old"; fi`)
-    lines.push(`mv "$N/${file}" "$B/${file}"`)
-  }
-
-  lines.push(
+    'SWAPPED+=("$S")',
+    '',
+    'for f in "${ROOT_FILES[@]}"; do',
+    '  if [ -f "$B/$f" ]; then mv "$B/$f" "$B/$f.old"; fi',
+    '  mv "$N/$f" "$B/$f"',
+    '  SWAPPED+=("$f")',
+    'done',
+    '',
     'rm -rf "$N"',
     'N=""',
+    'rm -rf "$PREV_OLD_BK"',
+    'PREV_OLD_BK=""',
     'rm -f "$TMP"',
     'TMP=""',
     'trap - EXIT',
     'exit 0'
-  )
+  ]
   return lines.join('\n')
 }
 
@@ -152,27 +190,53 @@ export type BackendRestoreScriptOpts = {
   rootFiles: readonly string[]
 }
 
-/** Restores backend tree from `*.old` backups created by buildBackendInstallScript. */
-export function buildBackendRestoreFromOldScript(opts: BackendRestoreScriptOpts): string {
+/** Restores sourceFolder + root files from `.old` backups created by buildBackendInstallScript. */
+export function buildBackendRestoreScript(opts: BackendRestoreScriptOpts): string {
   const B = quoteShellSingle(opts.target.replace(/\/+$/, ''))
   const S = quoteShellSingle(opts.sourceFolder)
+  const rootArray =
+    opts.rootFiles.length > 0
+      ? 'ROOT_FILES=(' + opts.rootFiles.map((f) => quoteShellSingle(f)).join(' ') + ')'
+      : 'ROOT_FILES=()'
+
   const lines = [
     'set -e',
     'umask 077',
     'B=' + B,
     'S=' + S,
+    rootArray,
+    'ANY=0',
+    '[ -e "$B/$S.old" ] && ANY=1',
+    'for f in "${ROOT_FILES[@]}"; do',
+    '  [ -f "$B/$f.old" ] && ANY=1',
+    'done',
+    `if [ "$ANY" -eq 0 ]; then`,
+    '  echo "no previous version to restore" >&2',
+    `  exit ${BACKEND_RESTORE_EXIT_NO_PREVIOUS}`,
+    'fi',
     'if [ -d "$B/$S.old" ]; then',
     '  rm -rf "$B/$S"',
     '  mv "$B/$S.old" "$B/$S"',
-    'fi'
+    '  echo "RESTORED:$S" >&2',
+    'else',
+    '  echo "SKIPPED:$S (no .old)" >&2',
+    'fi',
+    'for f in "${ROOT_FILES[@]}"; do',
+    '  if [ -f "$B/$f.old" ]; then',
+    '    rm -f "$B/$f"',
+    '    mv "$B/$f.old" "$B/$f"',
+    '    echo "RESTORED:$f" >&2',
+    '  else',
+    '    echo "SKIPPED:$f (no .old)" >&2',
+    '  fi',
+    'done',
+    'exit 0'
   ]
-  for (const file of opts.rootFiles) {
-    lines.push(`if [ -f "$B/${file}.old" ]; then`)
-    lines.push(`  mv "$B/${file}.old" "$B/${file}"`)
-    lines.push('fi')
-  }
   return lines.join('\n')
 }
+
+/** @deprecated Use buildBackendRestoreScript */
+export const buildBackendRestoreFromOldScript = buildBackendRestoreScript
 
 export function buildCurlHttpStatusScript(url: string): string {
   return `curl -fsS -o /dev/null -w '%{http_code}' --max-time 5 ${quoteShellSingle(url)}`

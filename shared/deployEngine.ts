@@ -13,13 +13,19 @@ import {
   assertSafeFolderName,
   assertValidRemotePath,
   buildBackendInstallScript,
-  buildBackendRestoreFromOldScript,
+  BACKEND_RESTORE_EXIT_NO_PREVIOUS,
+  buildBackendRestoreScript,
   buildCurlHttpStatusScript,
   buildFrontendInstallScript,
   buildRestartScript,
   quoteShellSingle
 } from './deployRemoteScripts'
-import { findPm2Process, looksCrashLooping, parsePm2Jlist, type Pm2ProcessInfo } from './pm2Json'
+import {
+  evaluatePm2Health,
+  findPm2ProcessesByName,
+  parsePm2Jlist,
+  type Pm2ProcessInfo
+} from './pm2Json'
 
 export interface DeployConnectionSettings {
   keyPath: string
@@ -120,7 +126,10 @@ export class DeployEngine {
     return new Client()
   }
 
-  private execRemote(ssh: Client, script: string): Promise<string> {
+  private execRemoteWithCode(
+    ssh: Client,
+    script: string
+  ): Promise<{ code: number; stdout: string; stderr: string }> {
     const init = this.cfg.shellInit?.trim() ? this.cfg.shellInit + '\n' : ''
     const cmd = `bash -lc ${this.q(init + script)}`
     return new Promise((resolve, reject) => {
@@ -135,13 +144,18 @@ export class DeployEngine {
           stderr += d.toString('utf8')
         })
         stream.on('close', (code: number) => {
-          if (code !== 0) {
-            reject(
-              new Error(`Remote command failed (exit ${code}): ${stderr} ${stdout}`.trim())
-            )
-          } else resolve(stdout)
+          resolve({ code: code ?? 0, stdout, stderr })
         })
       })
+    })
+  }
+
+  private execRemote(ssh: Client, script: string): Promise<string> {
+    return this.execRemoteWithCode(ssh, script).then(({ code, stdout, stderr }) => {
+      if (code !== 0) {
+        throw new Error(`Remote command failed (exit ${code}): ${stderr} ${stdout}`.trim())
+      }
+      return stdout
     })
   }
 
@@ -187,23 +201,51 @@ export class DeployEngine {
     return parsePm2Jlist(out)
   }
 
-  private async rollbackBackend(ssh: Client, b: BackendItem, rootFiles: readonly string[]): Promise<void> {
+  private async rollbackBackendWithReport(
+    ssh: Client,
+    b: BackendItem,
+    rootFiles: readonly string[]
+  ): Promise<string> {
     const target = this.resolveItemRemotePath(b)
-    const script = buildBackendRestoreFromOldScript({
+    const script = buildBackendRestoreScript({
       target,
       sourceFolder: b.sourceFolder,
       rootFiles
     })
-    await this.execRemote(ssh, script)
-    const restartScript = buildRestartScript({ backendRoot: target, pm2Name: b.pm2 })
-    await this.execRemote(ssh, restartScript)
+    const { code, stderr, stdout } = await this.execRemoteWithCode(ssh, script)
+    const merged = `${stderr}\n${stdout}`.trim()
+    const restored = [...merged.matchAll(/RESTORED:([^\s]+)/g)].map((m) => m[1]!)
+    const skipped = [...merged.matchAll(/SKIPPED:([^\n]+)/g)].map((m) => m[1]!.trim())
+
+    let restoreSummary: string
+    if (code === BACKEND_RESTORE_EXIT_NO_PREVIOUS) {
+      restoreSummary = 'Rollback: no previous version to restore (.old missing).'
+    } else if (code !== 0) {
+      restoreSummary = `Rollback script failed (exit ${code}).`
+    } else if (restored.length) {
+      restoreSummary = `Rollback restored: ${restored.join(', ')}.`
+    } else {
+      restoreSummary = 'Rollback completed with no items restored.'
+    }
+    if (skipped.length) {
+      restoreSummary += ` Skipped: ${skipped.join('; ')}.`
+    }
+
+    let restartSummary = 'pm2 restart after rollback: ok.'
+    try {
+      const restartScript = buildRestartScript({ backendRoot: target, pm2Name: b.pm2 })
+      await this.execRemote(ssh, restartScript)
+    } catch (ex) {
+      restartSummary = `pm2 restart after rollback failed: ${(ex as Error).message}`
+    }
+    return `${restoreSummary} ${restartSummary}`
   }
 
   private async verifyBackendHealth(
     ssh: Client,
     b: BackendItem,
     rootFiles: readonly string[],
-    before: Pm2ProcessInfo | null
+    beforeList: Pm2ProcessInfo[]
   ): Promise<void> {
     const health = b.health
     if (health?.enabled === false) return
@@ -213,11 +255,12 @@ export class DeployEngine {
     await this.sleep(waitSec * 1000)
 
     const afterList = await this.fetchPm2List(ssh)
-    const after = findPm2Process(afterList, b.pm2)
-    if (looksCrashLooping(before, after, Date.now())) {
+    const now = Date.now()
+    const pm2Check = evaluatePm2Health(b.pm2, beforeList, afterList, now)
+    if (!pm2Check.ok) {
       await this.logPm2Tail(ssh, b.pm2)
-      await this.rollbackBackend(ssh, b, rootFiles)
-      throw new Error(`Health check failed for ${b.pm2}: process not stable after restart. Rolled back from .old.`)
+      const rollbackReport = await this.rollbackBackendWithReport(ssh, b, rootFiles)
+      throw new Error(`Health check failed for ${b.pm2}: ${pm2Check.message} ${rollbackReport}`)
     }
 
     const httpUrl = health?.httpUrl?.trim()
@@ -232,9 +275,9 @@ export class DeployEngine {
     }
 
     await this.logPm2Tail(ssh, b.pm2)
-    await this.rollbackBackend(ssh, b, rootFiles)
+    const rollbackReport = await this.rollbackBackendWithReport(ssh, b, rootFiles)
     throw new Error(
-      `Health check failed for ${b.pm2}: HTTP ${httpUrl} returned ${code || 'error'}, expected ${expect}. Rolled back.`
+      `Health check failed for ${b.pm2}: HTTP ${httpUrl} returned ${code || 'error'}, expected ${expect}. ${rollbackReport}`
     )
   }
 
@@ -347,7 +390,11 @@ export class DeployEngine {
               await this.checkPackageJson(ssh, b)
               const backendDir = this.resolveItemRemotePath(b)
               const beforeList = await this.fetchPm2List(ssh)
-              const before = findPm2Process(beforeList, b.pm2)
+              if (findPm2ProcessesByName(beforeList, b.pm2).length) {
+                this.log(
+                  `Health baseline: ${findPm2ProcessesByName(beforeList, b.pm2).length} pm2 instance(s) for ${b.pm2}.`
+                )
+              }
               this.log(`↻ pm2 restart ${b.pm2} (in ${backendDir})`)
               const restartScript = buildRestartScript({ backendRoot: backendDir, pm2Name: b.pm2 })
               const output = await this.execRemote(ssh, restartScript)
@@ -358,7 +405,7 @@ export class DeployEngine {
               const rootFiles = DeployEngine.BACKEND_ROOT_FILES.filter((file) =>
                 existsSync(join(this.projectDir, b.local, file))
               )
-              await this.verifyBackendHealth(ssh, b, rootFiles, before)
+              await this.verifyBackendHealth(ssh, b, rootFiles, beforeList)
             }
 
             ssh.end()

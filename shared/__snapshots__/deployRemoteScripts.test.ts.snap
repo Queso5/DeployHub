@@ -10,42 +10,75 @@ if [ -z "$B" ] || [ "$B" = "/" ]; then
   echo "refusing unsafe target path" >&2
   exit 1
 fi
+ROOT_FILES=('package.json' 'server.js')
 N=""
-PREV_SRC_BK=""
-finish() {
-  ec=$?
-  if [ "$ec" -ne 0 ] && [ -n "$PREV_SRC_BK" ] && [ -d "$PREV_SRC_BK/$S" ]; then
-    rm -rf "$B/$S"
-    mv "$PREV_SRC_BK/$S" "$B/$S" 2>/dev/null || true
+PREV_OLD_BK=""
+SWAPPED=()
+
+rollback_partial() {
+  local i item
+  i=$((\${#SWAPPED[@]} - 1))
+  while [ "$i" -ge 0 ]; do
+    item="\${SWAPPED[$i]}"
+    if [ "$item" = "$S" ]; then
+      rm -rf "$B/$S"
+      [ -d "$B/$S.old" ] && mv "$B/$S.old" "$B/$S"
+    else
+      rm -f "$B/$item"
+      [ -f "$B/$item.old" ] && mv "$B/$item.old" "$B/$item"
+    fi
+    i=$((i - 1))
+  done
+  if [ -n "$PREV_OLD_BK" ]; then
+    [ -d "$PREV_OLD_BK/$S.old" ] && mv "$PREV_OLD_BK/$S.old" "$B/$S.old"
+    for f in "\${ROOT_FILES[@]}"; do
+      [ -f "$PREV_OLD_BK/$f.old" ] && mv "$PREV_OLD_BK/$f.old" "$B/$f.old"
+    done
   fi
+}
+
+on_exit() {
+  local ec=$?
+  if [ "$ec" -eq 0 ]; then
+    return 0
+  fi
+  echo "backend install failed; rolling back partial swap" >&2
+  rollback_partial
   [ -n "$N" ] && rm -rf "$N"
-  [ -n "$PREV_SRC_BK" ] && rm -rf "$PREV_SRC_BK"
+  [ -n "$PREV_OLD_BK" ] && rm -rf "$PREV_OLD_BK"
   [ -n "$TMP" ] && rm -f "$TMP"
   exit "$ec"
 }
-trap finish EXIT
+trap on_exit EXIT
+
 N=$(mktemp -d)
 tar -xzf "$TMP" -C "$N"
-[ -d "$N/$S" ] || { echo "archive is missing $S"; exit 1; }
-if [ -d "$B/$S" ]; then
-  PREV_SRC_BK=$(mktemp -d)
-  mv "$B/$S" "$PREV_SRC_BK/$S"
-fi
+[ -d "$N/$S" ] || { echo "archive is missing $S" >&2; exit 1; }
+for f in "\${ROOT_FILES[@]}"; do
+  [ -f "$N/$f" ] || { echo "archive is missing $f" >&2; exit 1; }
+done
+
+mkdir -p "$B"
+PREV_OLD_BK=$(mktemp -d)
+[ -e "$B/$S.old" ] && mv "$B/$S.old" "$PREV_OLD_BK/$S.old"
+for f in "\${ROOT_FILES[@]}"; do
+  [ -f "$B/$f.old" ] && mv "$B/$f.old" "$PREV_OLD_BK/$f.old"
+done
+
+if [ -d "$B/$S" ]; then mv "$B/$S" "$B/$S.old"; fi
 mv "$N/$S" "$B/$S"
-rm -rf "$B/$S.old"
-if [ -n "$PREV_SRC_BK" ] && [ -d "$PREV_SRC_BK/$S" ]; then
-  mv "$PREV_SRC_BK/$S" "$B/$S.old"
-  rm -rf "$PREV_SRC_BK"
-  PREV_SRC_BK=""
-fi
-[ -f "$N/package.json" ] || { echo "archive is missing package.json"; exit 1; }
-if [ -f "$B/package.json" ]; then mv "$B/package.json" "$B/package.json.old"; fi
-mv "$N/package.json" "$B/package.json"
-[ -f "$N/server.js" ] || { echo "archive is missing server.js"; exit 1; }
-if [ -f "$B/server.js" ]; then mv "$B/server.js" "$B/server.js.old"; fi
-mv "$N/server.js" "$B/server.js"
+SWAPPED+=("$S")
+
+for f in "\${ROOT_FILES[@]}"; do
+  if [ -f "$B/$f" ]; then mv "$B/$f" "$B/$f.old"; fi
+  mv "$N/$f" "$B/$f"
+  SWAPPED+=("$f")
+done
+
 rm -rf "$N"
 N=""
+rm -rf "$PREV_OLD_BK"
+PREV_OLD_BK=""
 rm -f "$TMP"
 TMP=""
 trap - EXIT

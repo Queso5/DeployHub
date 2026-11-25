@@ -30,8 +30,11 @@ export function parsePm2Jlist(text: string): Pm2ProcessInfo[] {
 }
 
 export function findPm2Process(list: Pm2ProcessInfo[], name: string): Pm2ProcessInfo | null {
-  const match = list.find((p) => p.name === name)
-  return match ?? null
+  return findPm2ProcessesByName(list, name)[0] ?? null
+}
+
+export function findPm2ProcessesByName(list: Pm2ProcessInfo[], name: string): Pm2ProcessInfo[] {
+  return list.filter((p) => p.name === name)
 }
 
 export function looksCrashLooping(
@@ -48,4 +51,33 @@ export function looksCrashLooping(
     if (delta > 0 && uptimeMs < 8000) return true
   }
   return false
+}
+
+export function evaluatePm2Health(
+  name: string,
+  beforeList: Pm2ProcessInfo[],
+  afterList: Pm2ProcessInfo[],
+  nowMs: number
+): { ok: boolean; message: string } {
+  const after = findPm2ProcessesByName(afterList, name)
+  if (after.length === 0) {
+    return { ok: false, message: `pm2 app "${name}" not found in pm2 jlist output.` }
+  }
+  const before = findPm2ProcessesByName(beforeList, name)
+  const beforeRef = before[0] ?? null
+  for (const inst of after) {
+    if (inst.status !== 'online') {
+      return {
+        ok: false,
+        message: `pm2 app "${name}" is not online (status: ${inst.status ?? 'unknown'}).`
+      }
+    }
+    if (looksCrashLooping(beforeRef, inst, nowMs)) {
+      return {
+        ok: false,
+        message: `pm2 app "${name}" appears unstable after restart (restart count or uptime).`
+      }
+    }
+  }
+  return { ok: true, message: '' }
 }
