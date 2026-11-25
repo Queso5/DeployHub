@@ -4,7 +4,7 @@ import { join } from 'path'
 import { tmpdir } from 'os'
 import { randomBytes } from 'crypto'
 import { Client, type ConnectConfig } from 'ssh2'
-import type { DeployConfig, BackendItem } from './types'
+import type { DeployConfig, BackendItem, FrontendItem } from './types'
 import { runNpmBuild, runProcess } from './processRunner'
 import { stripAnsi } from './ansi'
 import { loadPrivateKeyForSsh2 } from './ppkKey'
@@ -34,25 +34,16 @@ export class DeployEngine {
   validate(): void {
     if (!this.cfg.host?.trim()) throw new Error('deploy.config.json: "host" is empty.')
 
-    const root = this.cfg.remoteRoot.replace(/\/+$/, '')
-    const slashCount = (root.match(/\//g) || []).length
-    if (!root.startsWith('/') || slashCount < 2) {
-      throw new Error(
-        '"remoteRoot" must be an absolute path at least two levels deep, e.g. /var/www/myapp.'
-      )
-    }
-
     if (this.cfg.frontends.length === 0 && this.cfg.backends.length === 0) {
       throw new Error('Config has no frontends or backends.')
     }
 
-    for (const name of [
-      ...this.cfg.frontends.map((f) => f.remote),
-      ...this.cfg.backends.map((b) => b.remote)
-    ]) {
-      if (!name?.trim() || name.includes('..')) {
-        throw new Error(`Invalid remote folder name: '${name}'.`)
+    for (const item of [...this.cfg.frontends, ...this.cfg.backends]) {
+      const path = item.remotePath?.trim()
+      if (!path) {
+        throw new Error(`'${item.local}' is missing required "remotePath" (absolute server path).`)
       }
+      this.assertAbsoluteDeployPath(path, item.local)
     }
 
     for (const b of this.cfg.backends) {
@@ -62,14 +53,36 @@ export class DeployEngine {
     if (!existsSync(this.settings.keyPath)) {
       throw new Error('Private key file not found. Set it on this project in Settings.')
     }
+
+    const sshUser = this.cfg.user?.trim() || this.settings.defaultUser?.trim() || ''
+    if (!sshUser) {
+      throw new Error(
+        'No SSH user configured for this project. Set "user" in deploy.config.json or "Default SSH user" in Projects.'
+      )
+    }
   }
 
   private q(s: string): string {
     return "'" + s.replace(/'/g, "'\\''") + "'"
   }
 
-  private remotePath(name: string): string {
-    return this.cfg.remoteRoot.replace(/\/+$/, '') + '/' + name.replace(/^\/+/, '')
+  private assertAbsoluteDeployPath(path: string, label: string): void {
+    const normalized = path.replace(/\/+$/, '')
+    const slashCount = (normalized.match(/\//g) || []).length
+    if (!normalized.startsWith('/') || slashCount < 2) {
+      throw new Error(
+        `"remotePath" for '${label}' must be an absolute path at least two levels deep, e.g. /var/www/myapp/backend-main.`
+      )
+    }
+  }
+
+  /** Server directory for a frontend/backend entry (app root on the droplet). */
+  private resolveItemRemotePath(item: Pick<FrontendItem, 'local' | 'remotePath'>): string {
+    const path = item.remotePath?.trim()
+    if (!path) {
+      throw new Error(`'${item.local}' is missing required "remotePath".`)
+    }
+    return path.replace(/\/+$/, '')
   }
 
   private async makeConnectConfig(): Promise<ConnectConfig> {
@@ -139,11 +152,17 @@ export class DeployEngine {
     }
   }
 
-  private async packAsync(baseDir: string, item: string): Promise<string> {
+  private static readonly BACKEND_ROOT_FILES = [
+    'package.json',
+    'package-lock.json',
+    'server.js'
+  ] as const
+
+  private async packAsync(baseDir: string, ...items: string[]): Promise<string> {
     const archive = join(tmpdir(), `deployhub_${randomBytes(16).toString('hex')}.tgz`)
     const { code, output } = await runProcess(
       'tar',
-      ['-czf', archive, '-C', baseDir, item],
+      ['-czf', archive, '-C', baseDir, ...items],
       baseDir
     )
     if (code !== 0) throw new Error('Packing failed: ' + output.trim())
@@ -151,35 +170,52 @@ export class DeployEngine {
     return archive
   }
 
-  private frontendScript(target: string, tmp: string): string {
+  private replaceRemoteDirScript(target: string, folderName: string, tmp: string): string {
+    const q = (s: string) => this.q(s)
     return [
       'set -e',
-      'T=' + this.q(target),
-      'TMP=' + this.q(tmp),
+      'T=' + q(target),
+      'F=' + q(folderName),
+      'TMP=' + q(tmp),
       '[ -n "$T" ] && [ "$T" != "/" ]',
       'N=$(mktemp -d)',
       'tar -xzf "$TMP" -C "$N"',
+      `[ -d "$N/$F" ] || { echo "archive is missing $F"; exit 1; }`,
       'mkdir -p "$T"',
-      'find "$T" -mindepth 1 -maxdepth 1 -exec rm -rf {} +',
-      'cp -a "$N"/. "$T"/',
+      `rm -rf "$T/$F.old"`,
+      `if [ -d "$T/$F" ]; then mv "$T/$F" "$T/$F.old"; fi`,
+      `mv "$N/$F" "$T/$F"`,
       'rm -rf "$N" "$TMP"'
     ].join('\n')
   }
 
-  private backendScript(target: string, src: string, tmp: string): string {
-    return [
+  private backendScript(
+    target: string,
+    sourceFolder: string,
+    rootFiles: readonly string[],
+    tmp: string
+  ): string {
+    const q = (s: string) => this.q(s)
+    const lines = [
       'set -e',
-      'B=' + this.q(target),
-      'S=' + this.q(src),
-      'TMP=' + this.q(tmp),
+      'B=' + q(target),
+      'S=' + q(sourceFolder),
+      'TMP=' + q(tmp),
       'N=$(mktemp -d)',
       'tar -xzf "$TMP" -C "$N"',
       `[ -d "$N/$S" ] || { echo "archive is missing $S"; exit 1; }`,
       `rm -rf "$B/$S.old"`,
       `if [ -d "$B/$S" ]; then mv "$B/$S" "$B/$S.old"; fi`,
-      `mv "$N/$S" "$B/$S"`,
-      'rm -rf "$N" "$TMP"'
-    ].join('\n')
+      `mv "$N/$S" "$B/$S"`
+    ]
+    for (const file of rootFiles) {
+      const f = q(file)
+      lines.push(`[ -f "$N/${file}" ] || { echo "archive is missing ${file}"; exit 1; }`)
+      lines.push(`if [ -f "$B/${file}" ]; then mv "$B/${file}" "$B/${file}.old"; fi`)
+      lines.push(`mv "$N/${file}" "$B/${file}"`)
+    }
+    lines.push('rm -rf "$N" "$TMP"')
+    return lines.join('\n')
   }
 
   private async checkPackageJson(ssh: Client, b: BackendItem): Promise<void> {
@@ -189,7 +225,7 @@ export class DeployEngine {
     const text = readFileSync(localFile, 'utf8').replace(/\r\n/g, '\n')
     const localHash = createHash('sha256').update(text, 'utf8').digest('hex').toLowerCase()
 
-    const remoteFile = this.q(this.remotePath(b.remote) + '/package.json')
+    const remoteFile = this.q(this.resolveItemRemotePath(b) + '/package.json')
     const script = `f=${remoteFile}; if [ -f "$f" ]; then tr -d '\\r' < "$f" | sha256sum | cut -d' ' -f1; fi`
     const remoteHash = (await this.execRemote(ssh, script)).trim()
 
@@ -206,25 +242,35 @@ export class DeployEngine {
 
       for (const f of this.cfg.frontends) {
         this.log(`▶ Packing ${f.local}/${f.distFolder}`)
-        const archive = await this.packAsync(join(this.projectDir, f.local, f.distFolder), '.')
-        const target = this.remotePath(f.remote)
+        const archive = await this.packAsync(join(this.projectDir, f.local), f.distFolder)
+        const target = this.resolveItemRemotePath(f)
         jobs.push({
-          label: `frontend ${f.local} → ${target}`,
+          label: `frontend ${f.local} → ${target}/${f.distFolder}`,
           localArchive: archive,
-          script: (tmp) => this.frontendScript(target, tmp)
+          script: (tmp) => this.replaceRemoteDirScript(target, f.distFolder, tmp)
         })
       }
 
       for (const b of this.cfg.backends) {
-        const srcDir = join(this.projectDir, b.local, b.sourceFolder)
+        const backendDir = join(this.projectDir, b.local)
+        const srcDir = join(backendDir, b.sourceFolder)
         if (!existsSync(srcDir)) throw new Error(`Backend source not found: ${srcDir}`)
-        this.log(`▶ Packing ${b.local}/${b.sourceFolder}`)
-        const archive = await this.packAsync(join(this.projectDir, b.local), b.sourceFolder)
-        const target = this.remotePath(b.remote)
+        const rootFiles: string[] = []
+        for (const file of DeployEngine.BACKEND_ROOT_FILES) {
+          const path = join(backendDir, file)
+          if (!existsSync(path)) {
+            throw new Error(`Backend '${b.local}' is missing required file: ${file}`)
+          }
+          rootFiles.push(file)
+        }
+        const packLabel = [b.sourceFolder, ...rootFiles].join(', ')
+        this.log(`▶ Packing ${b.local} (${packLabel})`)
+        const archive = await this.packAsync(backendDir, b.sourceFolder, ...rootFiles)
+        const target = this.resolveItemRemotePath(b)
         jobs.push({
           label: `backend ${b.local} → ${target}`,
           localArchive: archive,
-          script: (tmp) => this.backendScript(target, b.sourceFolder, tmp)
+          script: (tmp) => this.backendScript(target, b.sourceFolder, rootFiles, tmp)
         })
       }
 
@@ -249,8 +295,14 @@ export class DeployEngine {
 
             for (const b of this.cfg.backends) {
               await this.checkPackageJson(ssh, b)
-              this.log(`↻ pm2 restart ${b.pm2}`)
-              const output = await this.execRemote(ssh, 'pm2 restart ' + this.q(b.pm2))
+              const backendDir = this.resolveItemRemotePath(b)
+              this.log(`↻ pm2 restart ${b.pm2} (in ${backendDir})`)
+              const restartScript = [
+                'set -e',
+                'cd ' + this.q(backendDir),
+                'pm2 restart ' + this.q(b.pm2)
+              ].join('\n')
+              const output = await this.execRemote(ssh, restartScript)
               for (const line of output.split('\n')) {
                 const clean = stripAnsi(line).replace(/\r$/, '')
                 if (clean.trim().length > 0) this.log(clean)
@@ -310,7 +362,8 @@ export class DeployEngine {
           this.log(
             `— live logs: ${names.length === 1 ? names[0] : 'all pm2 apps'} (press Stop to end) —`
           )
-          stream.write(`pm2 logs ${target} --lines 30\n`)
+          const pm2Cmd = target.length > 0 ? `pm2 logs ${target}` : 'pm2 logs'
+          stream.write(`${pm2Cmd}\n`)
 
           let partial = ''
 

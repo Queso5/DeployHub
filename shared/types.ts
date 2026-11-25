@@ -6,14 +6,16 @@ function basename(p: string): string {
 
 export interface FrontendItem {
   local: string
-  remote: string
+  /** Absolute server path — app root (dist deploys under distFolder inside this directory). */
+  remotePath: string
   build: string
   distFolder: string
 }
 
 export interface BackendItem {
   local: string
-  remote: string
+  /** Absolute server path — backend root (package.json, sourceFolder, etc.). */
+  remotePath: string
   pm2: string
   sourceFolder: string
 }
@@ -22,7 +24,6 @@ export interface DeployConfig {
   host: string
   port: number
   user?: string
-  remoteRoot: string
   shellInit?: string
   frontends: FrontendItem[]
   backends: BackendItem[]
@@ -79,17 +80,16 @@ export function parseDeployConfigJson(text: string): DeployConfig {
     host: raw.host ?? '',
     port: raw.port ?? 22,
     user: raw.user,
-    remoteRoot: raw.remoteRoot ?? '',
     shellInit: raw.shellInit,
     frontends: (raw.frontends ?? []).map((f) => ({
       local: f.local ?? '',
-      remote: f.remote ?? '',
+      remotePath: f.remotePath?.trim() ?? '',
       build: f.build ?? 'npm run build',
       distFolder: f.distFolder ?? 'dist'
     })),
     backends: (raw.backends ?? []).map((b) => ({
       local: b.local ?? '',
-      remote: b.remote ?? '',
+      remotePath: b.remotePath?.trim() ?? '',
       pm2: b.pm2 ?? '',
       sourceFolder: b.sourceFolder ?? 'src'
     }))
@@ -117,7 +117,7 @@ export function migrateLegacyIfNeeded(settings: AppSettings): boolean {
       : 'Default',
     projectPath: last,
     keyPath: settings.keyPath ?? '',
-    defaultUser: settings.defaultUser?.trim() || 'hrmstest',
+    defaultUser: settings.defaultUser?.trim() || '',
     protectedPassphrase: settings.protectedPassphrase
   })
 

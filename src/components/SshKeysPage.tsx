@@ -556,7 +556,7 @@ function TestConnectionModal({
 }) {
   const [host, setHost] = useState('')
   const [port, setPort] = useState(22)
-  const [user, setUser] = useState('hrmstest')
+  const [user, setUser] = useState('')
   const [pass, setPass] = useState('')
   const [result, setResult] = useState<TestResult | null>(null)
   const [busy, setBusy] = useState(false)

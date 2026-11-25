@@ -9,11 +9,12 @@ import {
 } from 'electron'
 import type { MenuItemConstructorOptions, WebContents } from 'electron'
 import { join } from 'path'
-import { existsSync, readFileSync } from 'fs'
+import { existsSync } from 'fs'
+import { readFile, writeFile } from 'fs/promises'
 import type { AppSettings, SavedProject, DeployConfig } from '@shared/models'
+import { parseDeployConfigJson } from '@shared/models'
 import { loadSettingsFromDisk, saveSettingsToDisk } from '@shared/settingsStore'
 import { formatFingerprintOpenSsh } from '@shared/hostKey'
-import { loadDeployConfig } from '@shared/models'
 import { getBranches, isDirty, checkoutAndPull } from '@shared/gitService'
 import {
   downloadAndInstallNode,
@@ -34,10 +35,72 @@ import {
   setNativeNotificationIcon,
   type DeployStageLabel
 } from './nativeNotify'
+import {
+  appendDeployHistory,
+  listDeployHistory,
+  newDeployHistoryId,
+  type DeployHistoryEntry
+} from '@shared/deployHistory'
 
 let mainWindow: BrowserWindow | null = null
 let logAbort: AbortController | null = null
-let deployBusy = false
+let deployRunBusy = false
+let logsStreamBusy = false
+
+function startBackgroundLogs(engine: DeployEngine): void {
+  if (logsStreamBusy) return
+  logAbort = new AbortController()
+  logsStreamBusy = true
+  const abort = logAbort
+  void engine
+    .streamLogs(abort.signal)
+    .catch(() => {})
+    .finally(() => {
+      if (logAbort === abort) logAbort = null
+      logsStreamBusy = false
+    })
+}
+
+const TITLE_BAR_HEIGHT_SCALE = 0.75
+const TITLE_BAR_HEIGHT_MIN = 28
+const TITLE_BAR_BASE_PX = 32
+
+function measureTitleBarEnvHeight(webContents: WebContents): Promise<number> {
+  return webContents.executeJavaScript(
+    `(function () {
+      var el = document.createElement('div');
+      el.style.cssText =
+        'position:fixed;left:-9999px;top:0;width:1px;height:env(titlebar-area-height, ${TITLE_BAR_BASE_PX}px);pointer-events:none;';
+      document.documentElement.appendChild(el);
+      var h = el.getBoundingClientRect().height;
+      el.remove();
+      return h;
+    })()`,
+    true
+  ) as Promise<number>
+}
+
+async function applyScaledTitleBarOverlay(win: BrowserWindow): Promise<void> {
+  const measured = await measureTitleBarEnvHeight(win.webContents)
+  const height = Math.max(TITLE_BAR_HEIGHT_MIN, Math.round(measured * TITLE_BAR_HEIGHT_SCALE))
+  win.setTitleBarOverlay({
+    color: '#24292e',
+    symbolColor: '#e6edf3',
+    height
+  })
+  await win.webContents.executeJavaScript(
+    `document.documentElement.style.setProperty('--size-titlebar-row', '${height}px')`,
+    true
+  )
+}
+
+async function applyDarwinTitleBarHeight(win: BrowserWindow): Promise<void> {
+  const height = Math.max(TITLE_BAR_HEIGHT_MIN, Math.round(TITLE_BAR_BASE_PX * TITLE_BAR_HEIGHT_SCALE))
+  await win.webContents.executeJavaScript(
+    `document.documentElement.style.setProperty('--size-titlebar-row', '${height}px')`,
+    true
+  )
+}
 
 function sendLog(line: string): void {
   mainWindow?.webContents.send('deploy:log', { line })
@@ -116,15 +179,34 @@ function attachRendererContextMenu(contents: WebContents): void {
 
 function createWindow(): void {
   const windowIcon = resourcePath('app-icon.png')
+  const platform = process.platform
+  const useTitleBarOverlay = platform === 'win32' || platform === 'linux'
+  const useHiddenInsetTitleBar = platform === 'darwin'
+
   mainWindow = new BrowserWindow({
     width: 1100,
     height: 820,
     minWidth: 900,
     minHeight: 640,
     title: 'DeployHub',
-  ...(existsSync(windowIcon) ? { icon: windowIcon } : {}),
+    ...(existsSync(windowIcon) ? { icon: windowIcon } : {}),
     show: false,
     backgroundColor: '#1a1b1e',
+    ...(useHiddenInsetTitleBar
+      ? {
+          titleBarStyle: 'hiddenInset',
+          trafficLightPosition: { x: 12, y: 6 }
+        }
+      : useTitleBarOverlay
+        ? {
+            titleBarStyle: 'hidden',
+            titleBarOverlay: {
+              color: '#24292e',
+              symbolColor: '#e6edf3'
+            },
+            autoHideMenuBar: true
+          }
+        : {}),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
@@ -132,8 +214,23 @@ function createWindow(): void {
     }
   })
 
+  mainWindow.webContents.on('dom-ready', () => {
+    void mainWindow?.webContents.executeJavaScript(
+      `document.documentElement.classList.add('platform-${platform}')`,
+      true
+    )
+  })
+
   mainWindow.once('ready-to-show', () => {
-    mainWindow?.show()
+    void (async () => {
+      if (!mainWindow) return
+      if (useTitleBarOverlay) {
+        await applyScaledTitleBarOverlay(mainWindow)
+      } else if (useHiddenInsetTitleBar) {
+        await applyDarwinTitleBarHeight(mainWindow)
+      }
+      mainWindow.show()
+    })()
   })
 
   attachRendererContextMenu(mainWindow.webContents)
@@ -228,8 +325,7 @@ ipcMain.handle(
       filters: [{ name: 'JSON', extensions: ['json'] }]
     })
     if (r.canceled || !r.filePath) return null
-    const { writeFileSync } = await import('fs')
-    writeFileSync(r.filePath, content, 'utf8')
+    await writeFile(r.filePath, content, 'utf8')
     return r.filePath
   }
 )
@@ -242,17 +338,20 @@ ipcMain.handle('git:dirty', async (_e, { projectPath }: { projectPath: string })
   isDirty(projectPath)
 )
 
-ipcMain.handle('deploy:configExists', (_e, { projectPath }: { projectPath: string }) => {
+ipcMain.handle('deploy:configExists', async (_e, { projectPath }: { projectPath: string }) => {
   try {
     const cfgPath = join(projectPath, 'deploy.config.json')
-    if (!existsSync(cfgPath)) return { ok: false, error: 'No deploy.config.json' }
-    const cfg = loadDeployConfig(cfgPath)
+    const text = await readFile(cfgPath, 'utf8')
+    const cfg = parseDeployConfigJson(text)
+    if (!cfg.host) throw new Error('deploy.config.json is empty.')
     return {
       ok: true,
       config: cfg,
       summary: `${cfg.frontends.length} frontend(s), ${cfg.backends.length} backend(s) → ${cfg.host}`
     }
   } catch (ex) {
+    const err = ex as NodeJS.ErrnoException
+    if (err.code === 'ENOENT') return { ok: false, error: 'No deploy.config.json' }
     return { ok: false, error: (ex as Error).message }
   }
 })
@@ -281,16 +380,25 @@ ipcMain.handle('config:generate', (_e, selections: FolderDeploySelection[]) =>
   generateDeployConfig(selections)
 )
 
-ipcMain.handle('config:template', () => {
+ipcMain.handle('config:template', async () => {
   const path = resourcePath('deploy.config.example.json')
-  if (!existsSync(path)) throw new Error('Template not found')
-  return readFileSync(path, 'utf8')
+  try {
+    return await readFile(path, 'utf8')
+  } catch (ex) {
+    const err = ex as NodeJS.ErrnoException
+    if (err.code === 'ENOENT') throw new Error('Template not found')
+    throw ex
+  }
 })
 
 ipcMain.handle('deploy:stop', () => {
   logAbort?.abort()
   logAbort = null
 })
+
+ipcMain.handle('history:list', (_e, { projectId }: { projectId: string }) =>
+  listDeployHistory(projectId)
+)
 
 ipcMain.handle(
   'deploy:run',
@@ -303,12 +411,30 @@ ipcMain.handle(
       passphrase: string
     }
   ) => {
-    if (deployBusy) return { ok: false, error: 'Deploy already in progress' }
-    deployBusy = true
+    if (deployRunBusy) return { ok: false, error: 'Deploy already in progress' }
+    if (logsStreamBusy) return { ok: false, error: 'Stop live logs before deploying' }
+    deployRunBusy = true
     const settings = loadSettingsFromDisk()
     const fullProject = settings.projects.find((p) => p.id === args.project.id) ?? args.project
     const displayName = effectiveProjectName(fullProject)
+    const startedAt = new Date().toISOString()
     let stage: DeployStageLabel = 'Pre-check'
+
+    const recordHistory = (status: DeployHistoryEntry['status'], error?: string) => {
+      appendDeployHistory({
+        id: newDeployHistoryId(),
+        projectId: fullProject.id,
+        startedAt,
+        status,
+        branch: args.branch,
+        host: args.config.host,
+        port: args.config.port,
+        nodeVersion: settings.selectedNodeVersion ?? null,
+        error: error ?? null,
+        failedStage: status === 'failed' ? stage : null
+      })
+    }
+
     try {
       const pass = resolveProjectPassphrase(
         fullProject,
@@ -334,7 +460,7 @@ ipcMain.handle(
 
       const conn = {
         keyPath,
-        defaultUser: fullProject.defaultUser?.trim() || 'hrmstest',
+        defaultUser: fullProject.defaultUser?.trim() || '',
         knownHosts: settings.knownHosts,
         onKnownHostsChanged: (hosts: Record<string, string>) => {
           settings.knownHosts = hosts
@@ -360,19 +486,19 @@ ipcMain.handle(
       stage = 'Upload & restart'
       await engine.uploadAndRestart()
       sendLog('=== Deploy finished ✔ ===')
+      recordHistory('success')
       notifyDeploySuccess(displayName)
-
-      logAbort = new AbortController()
-      await engine.streamLogs(logAbort.signal).catch(() => {})
+      deployRunBusy = false
+      startBackgroundLogs(engine)
       return { ok: true }
     } catch (ex) {
       const msg = (ex as Error).message
       sendLog('✖ ' + msg)
+      recordHistory('failed', msg)
       notifyDeployFailure(displayName, stage, msg)
       return { ok: false, error: msg }
     } finally {
-      deployBusy = false
-      logAbort = null
+      deployRunBusy = false
     }
   }
 )
@@ -387,8 +513,8 @@ ipcMain.handle(
       passphrase: string
     }
   ) => {
-    if (deployBusy) return { ok: false, error: 'Busy' }
-    deployBusy = true
+    if (deployRunBusy) return { ok: false, error: 'Deploy in progress' }
+    if (logsStreamBusy) return { ok: false, error: 'Live logs already active' }
     try {
       const settings = loadSettingsFromDisk()
       const fullProject = settings.projects.find((p) => p.id === args.project.id) ?? args.project
@@ -402,7 +528,7 @@ ipcMain.handle(
 
       const conn = {
         keyPath,
-        defaultUser: fullProject.defaultUser?.trim() || 'hrmstest',
+        defaultUser: fullProject.defaultUser?.trim() || '',
         knownHosts: settings.knownHosts,
         onKnownHostsChanged: (hosts: Record<string, string>) => {
           settings.knownHosts = hosts
@@ -414,14 +540,18 @@ ipcMain.handle(
       const engine = new DeployEngine(fullProject.projectPath, args.config, conn, pass, sendLog)
       engine.validate()
       logAbort = new AbortController()
-      await engine.streamLogs(logAbort.signal)
-      return { ok: true }
+      logsStreamBusy = true
+      const abort = logAbort
+      try {
+        await engine.streamLogs(abort.signal)
+        return { ok: true }
+      } finally {
+        if (logAbort === abort) logAbort = null
+        logsStreamBusy = false
+      }
     } catch (ex) {
       sendLog('✖ ' + (ex as Error).message)
       return { ok: false, error: (ex as Error).message }
-    } finally {
-      deployBusy = false
-      logAbort = null
     }
   }
 )
