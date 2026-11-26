@@ -4,9 +4,17 @@
 
 One-click deploy: pick project → pick branch → Deploy.
 
-Flow: git checkout/pull → npm run build (frontends) → pack → SFTP upload → install → pm2 restart → live logs.
+**One-click flow:** git checkout/pull → build frontends → **local backup** (optional per target) → upload + swap on the server → pm2 restart + health (backends) → remove the temporary server aside + prune old local backups on success.
 
-**Local backups (library):** When the deploy engine is wired, each deploy can download the current server tree into a chosen `DeployHub-Backups` folder first. Archives exclude `node_modules`, `.git`, `.env`, `.env.*`, `*.pem`, and `*.key` (`.env.example` is kept when present). `meta.json` records excluded secret pattern names only — never file contents. GNU `tar` exit code **1** (“file changed as we read it”) does not abort a deploy if the downloaded archive still verifies.
+**Local backups:** Each target’s current server files are downloaded into your chosen `DeployHub-Backups` folder (`settings.json` → Browse). Each version is a timestamped folder with `backup.tgz` + `meta.json`. Archives exclude `node_modules`, `.git`, `.env`, `.env.*`, `*.pem`, and `*.key` (`.env.example` is kept when present). `meta.json` records excluded secret pattern names only — never file contents. GNU `tar` exit code **1** (“file changed as we read it”) does not abort a deploy if the downloaded archive still verifies.
+
+**On the VPS:** During a deploy, replaced files sit in **one** aside folder: `.deployhub-prev` next to the live tree. It is removed after health succeeds (frontends: immediately after install). The VPS does **not** keep `*.old` copies or `.deployhub-last-swap`; optional one-time cleanup can remove legacy `.old` leftovers after a verified local backup.
+
+Set `"backup": { "enabled": false, "keep": 3 }` in `deploy.config.json` to skip the download (the aside is then the only safety net).
+
+**Leftover aside:** If `.deployhub-prev` already exists when a new deploy starts, the install script aborts before touching live files — delete the aside on the server after inspection, then retry.
+
+**Disk peak on server:** While swapping, expect up to **live + uploaded release + aside** on the same filesystem (frontends: brief window without `dist` during two renames).
 
 This is an Electron + React port of the WinUI 3 app in `C:\Users\Tejas\Desktop\DeployHub`, with the same `deploy.config.json` format and `%AppData%\DeployHub\settings.json` location.
 
@@ -51,11 +59,11 @@ npm run dist
 
 ## What the server install never touches
 
-**Backend:** `.env`, `uploads`, `shared`, and other paths outside the swap set are left alone. Deploy replaces `src`, `package.json`, `package-lock.json`, and `server.js` (each previous copy kept as `*.old` / `src.old` for rollback). With `installDeps: "auto"` and changed dependencies, `node_modules` is also swapped using the same trap/rollback.
+**Backend:** `.env`, `uploads`, `shared`, and other paths outside the swap set are left alone. Deploy replaces `src`, `package.json`, `package-lock.json`, and `server.js` (previous copies move into `.deployhub-prev` until finalize). With `installDeps: "auto"` and changed dependencies, `node_modules` is also swapped using the same trap/rollback.
 
-**Frontend:** the `dist` folder under each remote frontend path is replaced (`dist.old` kept for rollback); other files in that remote folder are not removed.
+**Frontend:** the `dist` folder under each remote frontend path is replaced; other files in that remote folder are not removed.
 
-Remote install scripts do **not** apply a restrictive umask to deployed files (extract uses `umask 022` and `tar -p`). Temporary work dirs (`.deployhub-*`) are created **next to** the live tree on the same filesystem so swaps are atomic renames; uploaded archives use mode `0600` on the server.
+Remote install scripts do **not** apply a restrictive umask to deployed files (extract uses `umask 022` and `tar -p`). Staging dirs (`.deployhub-deps-staging`, run temp) are created **next to** the live tree on the same filesystem so swaps are atomic renames; uploaded archives use mode `0600` on the server.
 
 ### Backend `installDeps` (optional per backend)
 
@@ -71,9 +79,11 @@ Remote install scripts do **not** apply a restrictive umask to deployed files (e
 
 **Disk space (auto):** when `node_modules` already exists, the remote script requires roughly **current `node_modules` size + 200 MB** free on the same filesystem before running npm.
 
-**Marker file:** each successful backend swap writes `.deployhub-last-swap` (one swapped item name per line). Health-check rollback restores only items listed there (including `node_modules` when this deploy swapped it). Older installs without a marker restore code files only.
+**Health rollback:** failed health runs the rollback script using the install `PLAN:*` lines, restarts pm2, then fails the deploy. If the aside is missing, the error points at the latest local backup when available.
 
 **Native addons:** dependencies are built in the staging directory, then moved into place. Projects with native modules (e.g. bcrypt, sharp) should be verified once on a staging server.
+
+**Generated scripts:** see `docs/generated-scripts.md` (`npm run scripts:regenerate` to refresh from builders).
 
 ## Manual test checklist
 
