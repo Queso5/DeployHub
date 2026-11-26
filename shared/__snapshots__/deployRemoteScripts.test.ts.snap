@@ -14,15 +14,17 @@ ROOT_FILES=('package.json' 'server.js')
 N=""
 PREV_OLD_BK=""
 SWAPPED=()
+MARKER_LINES=()
+DEPS_STAGING="$B/.deployhub-deps-staging"
 
 rollback_partial() {
   local i item
   i=$((\${#SWAPPED[@]} - 1))
   while [ "$i" -ge 0 ]; do
     item="\${SWAPPED[$i]}"
-    if [ "$item" = "$S" ]; then
-      rm -rf "$B/$S"
-      [ -d "$B/$S.old" ] && mv "$B/$S.old" "$B/$S"
+    if [ "$item" = "$S" ] || [ "$item" = "node_modules" ]; then
+      rm -rf "$B/$item"
+      [ -e "$B/$item.old" ] && mv "$B/$item.old" "$B/$item"
     else
       rm -f "$B/$item"
       [ -f "$B/$item.old" ] && mv "$B/$item.old" "$B/$item"
@@ -30,10 +32,12 @@ rollback_partial() {
     i=$((i - 1))
   done
   if [ -n "$PREV_OLD_BK" ]; then
-    [ -d "$PREV_OLD_BK/$S.old" ] && mv "$PREV_OLD_BK/$S.old" "$B/$S.old"
+    [ -e "$PREV_OLD_BK/$S.old" ] && mv "$PREV_OLD_BK/$S.old" "$B/$S.old"
     for f in "\${ROOT_FILES[@]}"; do
       [ -f "$PREV_OLD_BK/$f.old" ] && mv "$PREV_OLD_BK/$f.old" "$B/$f.old"
     done
+    [ -d "$PREV_OLD_BK/node_modules.old" ] && mv "$PREV_OLD_BK/node_modules.old" "$B/node_modules.old"
+    [ -f "$PREV_OLD_BK/.deployhub-last-swap" ] && mv "$PREV_OLD_BK/.deployhub-last-swap" "$B/.deployhub-last-swap"
   fi
 }
 
@@ -42,10 +46,13 @@ on_exit() {
   if [ "$ec" -eq 0 ]; then
     return 0
   fi
-  echo "backend install failed; rolling back partial swap" >&2
-  rollback_partial
+  if [ "\${#SWAPPED[@]}" -gt 0 ]; then
+    echo "backend install failed; rolling back partial swap" >&2
+    rollback_partial
+  fi
   [ -n "$N" ] && rm -rf "$N"
   [ -n "$PREV_OLD_BK" ] && rm -rf "$PREV_OLD_BK"
+  rm -rf "$DEPS_STAGING"
   [ -n "$TMP" ] && rm -f "$TMP"
   exit "$ec"
 }
@@ -64,16 +71,24 @@ PREV_OLD_BK=$(mktemp -d)
 for f in "\${ROOT_FILES[@]}"; do
   [ -f "$B/$f.old" ] && mv "$B/$f.old" "$PREV_OLD_BK/$f.old"
 done
+[ -d "$B/node_modules.old" ] && mv "$B/node_modules.old" "$PREV_OLD_BK/node_modules.old"
+[ -f "$B/.deployhub-last-swap" ] && mv "$B/.deployhub-last-swap" "$PREV_OLD_BK/.deployhub-last-swap"
 
 if [ -d "$B/$S" ]; then mv "$B/$S" "$B/$S.old"; fi
 mv "$N/$S" "$B/$S"
 SWAPPED+=("$S")
+MARKER_LINES+=("$S")
 
 for f in "\${ROOT_FILES[@]}"; do
   if [ -f "$B/$f" ]; then mv "$B/$f" "$B/$f.old"; fi
   mv "$N/$f" "$B/$f"
   SWAPPED+=("$f")
+  MARKER_LINES+=("$f")
 done
+
+MARKER_TMP=$(mktemp)
+printf '%s\\n' "\${MARKER_LINES[@]}" > "$MARKER_TMP"
+mv -f "$MARKER_TMP" "$B/.deployhub-last-swap"
 
 rm -rf "$N"
 N=""

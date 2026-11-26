@@ -23,6 +23,7 @@ import {
   getBinDirectory
 } from '@shared/nodeRuntime'
 import { DeployEngine } from '@shared/deployEngine'
+import { deployFailedStageFromError } from '@shared/deployStage'
 import { listCandidateFolders, suggestIsFrontend } from '@shared/projectFolderAnalyzer'
 import { generateDeployConfig, type FolderDeploySelection } from '@shared/deployConfigGenerator'
 import { effectiveProjectName } from '@shared/models'
@@ -493,10 +494,9 @@ ipcMain.handle(
       return { ok: true }
     } catch (ex) {
       const msg = (ex as Error).message
-      if (msg.includes('Health check failed')) stage = 'Health check'
-      if (msg.includes('Dependencies:') || msg.includes('Dependencies install failed')) {
-        stage = 'Dependencies'
-      }
+      const failedFromMsg = deployFailedStageFromError(msg)
+      if (failedFromMsg === 'Health check') stage = 'Health check'
+      if (failedFromMsg === 'Dependencies') stage = 'Dependencies'
       sendLog('✖ ' + msg)
       recordHistory('failed', msg)
       notifyDeployFailure(displayName, stage, msg)

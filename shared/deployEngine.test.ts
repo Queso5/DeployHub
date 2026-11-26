@@ -1,0 +1,98 @@
+import type { Client } from 'ssh2'
+import { describe, expect, it, vi } from 'vitest'
+import type { BackendItem, DeployConfig } from './types'
+import { DeployEngine } from './deployEngine'
+
+const fakeSsh = {} as Client
+
+function minimalEngine(): DeployEngine {
+  const cfg: DeployConfig = {
+    host: '127.0.0.1',
+    port: 22,
+    frontends: [],
+    backends: [
+      {
+        local: 'api',
+        remotePath: '/var/www/app/api',
+        pm2: 'api',
+        sourceFolder: 'src'
+      }
+    ]
+  }
+  return new DeployEngine(
+    process.cwd(),
+    cfg,
+    { keyPath: __filename, defaultUser: 'deploy', knownHosts: {} },
+    '',
+    () => {}
+  )
+}
+
+describe('DeployEngine.rollbackBackendWithReport', () => {
+  it('reports node_modules when restore script restores it', async () => {
+    const engine = minimalEngine()
+    const execSpy = vi.spyOn(engine as never as { execRemoteWithCode: () => Promise<unknown> }, 'execRemoteWithCode')
+      .mockResolvedValueOnce({
+        code: 0,
+        stderr: 'RESTORED:src\nRESTORED:node_modules\n',
+        stdout: ''
+      })
+      .mockResolvedValueOnce({ code: 0, stderr: '', stdout: 'pm2 ok' })
+
+    const b: BackendItem = {
+      local: 'api',
+      remotePath: '/var/www/app/api',
+      pm2: 'api',
+      sourceFolder: 'src'
+    }
+    const report = await (
+      engine as unknown as {
+        rollbackBackendWithReport: (
+          ssh: Client,
+          b: BackendItem,
+          rootFiles: readonly string[]
+        ) => Promise<string>
+      }
+    ).rollbackBackendWithReport(fakeSsh, b, ['package.json'])
+
+    expect(report).toContain('node_modules')
+    expect(execSpy).toHaveBeenCalledTimes(2)
+    execSpy.mockRestore()
+  })
+
+  it('notes legacy restore without node_modules in stderr', async () => {
+    const engine = minimalEngine()
+    const execSpy = vi.spyOn(engine as never as { execRemoteWithCode: () => Promise<unknown> }, 'execRemoteWithCode')
+      .mockResolvedValueOnce({
+        code: 0,
+        stderr: 'NOTE: no .deployhub-last-swap; restoring code items only (node_modules not restored)\nRESTORED:src\n',
+        stdout: ''
+      })
+      .mockResolvedValueOnce({ code: 0, stderr: '', stdout: '' })
+
+    const report = await (
+      engine as unknown as {
+        rollbackBackendWithReport: (
+          ssh: Client,
+          b: BackendItem,
+          rootFiles: readonly string[]
+        ) => Promise<string>
+      }
+    ).rollbackBackendWithReport(
+      fakeSsh,
+      {
+        local: 'api',
+        remotePath: '/var/www/app/api',
+        pm2: 'api',
+        sourceFolder: 'src'
+      },
+      ['package.json']
+    )
+
+    expect(report).toContain('src')
+    const firstCall = execSpy.mock.calls[0] as unknown as [unknown, string] | undefined
+    const firstScript = firstCall?.[1] ?? ''
+    expect(firstScript).toContain('.deployhub-last-swap')
+    execSpy.mockRestore()
+  })
+})

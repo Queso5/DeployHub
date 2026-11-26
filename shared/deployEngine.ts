@@ -16,7 +16,6 @@ import {
   buildBackendRestoreScript,
   buildCurlHttpStatusScript,
   buildFrontendInstallScript,
-  buildInstallDepsScript,
   buildRestartScript,
   quoteShellSingle
 } from './deployRemoteScripts'
@@ -28,6 +27,7 @@ import {
   parseRemoteDepProbe,
   type RemoteDepSnapshot
 } from './backendDeps'
+import { isDependenciesLiveUntouched } from './deployFailure'
 import {
   evaluatePm2Health,
   findPm2ProcessesByName,
@@ -50,7 +50,6 @@ type PreparedBackend = {
   localArchive: string
   label: string
   target: string
-  script: (tmp: string) => string
   depsChangedBeforeSwap: boolean
   hasLockFile: boolean
 }
@@ -340,24 +339,6 @@ export class DeployEngine {
     )
   }
 
-  /** NOTE: Code rollback via buildBackendRestoreScript does not revert node_modules on the server. */
-  private async runAutoInstallDeps(
-    ssh: Client,
-    b: BackendItem,
-    rootFiles: readonly string[],
-    hasLockFile: boolean
-  ): Promise<void> {
-    if (effectiveInstallDepsMode(b.installDeps) !== 'auto') return
-    const remoteRoot = this.resolveItemRemotePath(b)
-    this.log('Installing backend dependencies (this can take a few minutes)…')
-    try {
-      await this.execRemote(ssh, buildInstallDepsScript({ backendRoot: remoteRoot, hasLockFile }))
-    } catch (ex) {
-      const rollbackReport = await this.rollbackBackendWithReport(ssh, b, rootFiles)
-      throw new Error(`Dependencies install failed for '${b.local}': ${(ex as Error).message}. ${rollbackReport}`)
-    }
-  }
-
   async uploadAndRestart(): Promise<void> {
     try {
       const jobs: Job[] = []
@@ -399,14 +380,7 @@ export class DeployEngine {
           label: `backend ${b.local} → ${target}`,
           target,
           hasLockFile: localHashes.hasLockFile,
-          depsChangedBeforeSwap: false,
-          script: (tmp) =>
-            buildBackendInstallScript({
-              target,
-              sourceFolder: b.sourceFolder,
-              rootFiles,
-              tmpArchive: tmp
-            })
+          depsChangedBeforeSwap: false
         })
       }
 
@@ -454,16 +428,32 @@ export class DeployEngine {
                 await this.removeRemoteFile(ssh, remoteTmp).catch(() => {})
                 throw uploadErr
               }
+              const autoDeps =
+                effectiveInstallDepsMode(b.installDeps) === 'auto' && plan.depsChangedBeforeSwap
+              if (autoDeps) {
+                this.log('Installing backend dependencies (this can take a few minutes)…')
+              }
               this.log(`⚙ Installing ${plan.label}`)
+              const installScript = buildBackendInstallScript({
+                target: plan.target,
+                sourceFolder: b.sourceFolder,
+                rootFiles: plan.rootFiles,
+                tmpArchive: remoteTmp,
+                installDepsAuto: autoDeps,
+                hasLockFile: plan.hasLockFile,
+                depsUnchanged: !plan.depsChangedBeforeSwap
+              })
               try {
-                await this.execRemote(ssh, plan.script(remoteTmp))
+                await this.execRemote(ssh, installScript)
               } catch (installErr) {
                 await this.removeRemoteFile(ssh, remoteTmp).catch(() => {})
+                const msg = (installErr as Error).message
+                if (isDependenciesLiveUntouched(msg)) {
+                  throw new Error(
+                    `Dependencies install failed for '${b.local}': live version untouched.`
+                  )
+                }
                 throw installErr
-              }
-
-              if (plan.depsChangedBeforeSwap) {
-                await this.runAutoInstallDeps(ssh, b, plan.rootFiles, plan.hasLockFile)
               }
             }
 

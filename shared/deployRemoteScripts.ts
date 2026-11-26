@@ -70,11 +70,34 @@ export function buildFrontendInstallScript(opts: FrontendInstallScriptOpts): str
   ].join('\n')
 }
 
+export const DEPLOYHUB_SWAP_MARKER = '.deployhub-last-swap'
+export const DEPLOYHUB_DEPS_STAGING_DIR = '.deployhub-deps-staging'
+
 export type BackendInstallScriptOpts = {
   target: string
   sourceFolder: string
   rootFiles: readonly string[]
   tmpArchive: string
+  /** installDeps auto + deps changed: stage npm before swap, include node_modules in transaction */
+  installDepsAuto?: boolean
+  hasLockFile?: boolean
+  /** when deps unchanged: delete stale node_modules.old after swap */
+  depsUnchanged?: boolean
+}
+
+function npmInstallLinesForCd(cdTarget: string, hasLockFile: boolean): string[] {
+  const npmInner = hasLockFile
+    ? 'npm ci --omit=dev --no-audit --no-fund'
+    : 'npm install --omit=dev --no-audit --no-fund'
+  const npmQuoted = quoteShellSingle(npmInner)
+  return [
+    'cd ' + cdTarget,
+    'if command -v timeout >/dev/null 2>&1; then',
+    '  timeout 900 bash -lc ' + npmQuoted,
+    'else',
+    '  bash -lc ' + npmQuoted,
+    'fi'
+  ]
 }
 
 /** Exit code when health rollback runs but no `.old` backups exist (first deploy). */
@@ -83,10 +106,14 @@ export const BACKEND_RESTORE_EXIT_NO_PREVIOUS = 3
 export function buildBackendInstallScript(opts: BackendInstallScriptOpts): string {
   const B = quoteShellSingle(opts.target.replace(/\/+$/, ''))
   const S = quoteShellSingle(opts.sourceFolder)
+  const marker = DEPLOYHUB_SWAP_MARKER
+  const stagingDir = DEPLOYHUB_DEPS_STAGING_DIR
   const rootArray =
     opts.rootFiles.length > 0
       ? 'ROOT_FILES=(' + opts.rootFiles.map((f) => quoteShellSingle(f)).join(' ') + ')'
       : 'ROOT_FILES=()'
+  const auto = !!opts.installDepsAuto
+  const hasLock = !!opts.hasLockFile
 
   // Every root file in ROOT_FILES is required in the archive (deployEngine only packs present files).
   const lines = [
@@ -100,15 +127,17 @@ export function buildBackendInstallScript(opts: BackendInstallScriptOpts): strin
     'N=""',
     'PREV_OLD_BK=""',
     'SWAPPED=()',
+    'MARKER_LINES=()',
+    `DEPS_STAGING="$B/${stagingDir}"`,
     '',
     'rollback_partial() {',
     '  local i item',
     '  i=$((${#SWAPPED[@]} - 1))',
     '  while [ "$i" -ge 0 ]; do',
     '    item="${SWAPPED[$i]}"',
-    '    if [ "$item" = "$S" ]; then',
-    '      rm -rf "$B/$S"',
-    '      [ -d "$B/$S.old" ] && mv "$B/$S.old" "$B/$S"',
+    '    if [ "$item" = "$S" ] || [ "$item" = "node_modules" ]; then',
+    '      rm -rf "$B/$item"',
+    '      [ -e "$B/$item.old" ] && mv "$B/$item.old" "$B/$item"',
     '    else',
     '      rm -f "$B/$item"',
     '      [ -f "$B/$item.old" ] && mv "$B/$item.old" "$B/$item"',
@@ -116,10 +145,12 @@ export function buildBackendInstallScript(opts: BackendInstallScriptOpts): strin
     '    i=$((i - 1))',
     '  done',
     '  if [ -n "$PREV_OLD_BK" ]; then',
-    '    [ -d "$PREV_OLD_BK/$S.old" ] && mv "$PREV_OLD_BK/$S.old" "$B/$S.old"',
+    `    [ -e "$PREV_OLD_BK/$S.old" ] && mv "$PREV_OLD_BK/$S.old" "$B/$S.old"`,
     '    for f in "${ROOT_FILES[@]}"; do',
     '      [ -f "$PREV_OLD_BK/$f.old" ] && mv "$PREV_OLD_BK/$f.old" "$B/$f.old"',
     '    done',
+    '    [ -d "$PREV_OLD_BK/node_modules.old" ] && mv "$PREV_OLD_BK/node_modules.old" "$B/node_modules.old"',
+    `    [ -f "$PREV_OLD_BK/${marker}" ] && mv "$PREV_OLD_BK/${marker}" "$B/${marker}"`,
     '  fi',
     '}',
     '',
@@ -128,10 +159,13 @@ export function buildBackendInstallScript(opts: BackendInstallScriptOpts): strin
     '  if [ "$ec" -eq 0 ]; then',
     '    return 0',
     '  fi',
-    '  echo "backend install failed; rolling back partial swap" >&2',
-    '  rollback_partial',
+    '  if [ "${#SWAPPED[@]}" -gt 0 ]; then',
+    '    echo "backend install failed; rolling back partial swap" >&2',
+    '    rollback_partial',
+    '  fi',
     '  [ -n "$N" ] && rm -rf "$N"',
     '  [ -n "$PREV_OLD_BK" ] && rm -rf "$PREV_OLD_BK"',
+    '  rm -rf "$DEPS_STAGING"',
     '  [ -n "$TMP" ] && rm -f "$TMP"',
     '  exit "$ec"',
     '}',
@@ -144,22 +178,91 @@ export function buildBackendInstallScript(opts: BackendInstallScriptOpts): strin
     '  [ -f "$N/$f" ] || { echo "archive is missing $f" >&2; exit 1; }',
     'done',
     '',
-    'mkdir -p "$B"',
+    'mkdir -p "$B"'
+  ]
+
+  if (auto) {
+    const npmInner = hasLock
+      ? 'npm ci --omit=dev --no-audit --no-fund'
+      : 'npm install --omit=dev --no-audit --no-fund'
+    const npmQuoted = quoteShellSingle(npmInner)
+    lines.push(
+      'rm -rf "$DEPS_STAGING"',
+      'mkdir -p "$DEPS_STAGING"',
+      'cp "$N/package.json" "$DEPS_STAGING/"',
+      'if [ -f "$N/package-lock.json" ]; then cp "$N/package-lock.json" "$DEPS_STAGING/"; fi',
+      'if [ -f "$B/.npmrc" ]; then cp "$B/.npmrc" "$DEPS_STAGING/"; fi',
+      'if [ -d "$B/node_modules" ]; then',
+      '  NM_KB=$(du -sk "$B/node_modules" | cut -f1)',
+      '  NEED_MB=$((NM_KB / 1024 + 200))',
+      '  AVAIL_KB=$(df -Pk "$B" | awk \'NR==2 {print $4}\')',
+      '  if [ -n "$AVAIL_KB" ] && [ "$AVAIL_KB" -lt $((NEED_MB * 1024)) ]; then',
+      '    echo "insufficient disk space for dependency install (need ~${NEED_MB}MB free); live version untouched" >&2',
+      '    rm -rf "$DEPS_STAGING"',
+      '    exit 1',
+      '  fi',
+      'fi',
+      'echo "Installing backend dependencies (this can take a few minutes)..." >&2',
+      '(',
+      '  cd "$DEPS_STAGING"',
+      '  if command -v timeout >/dev/null 2>&1; then',
+      '    timeout 900 bash -lc ' + npmQuoted,
+      '  else',
+      '    bash -lc ' + npmQuoted,
+      '  fi',
+      ') || {',
+      '  echo "dependency install failed; live version untouched" >&2',
+      '  rm -rf "$DEPS_STAGING"',
+      '  exit 1',
+      '}',
+      'if [ ! -d "$DEPS_STAGING/node_modules" ]; then',
+      '  echo "dependency install failed; live version untouched" >&2',
+      '  rm -rf "$DEPS_STAGING"',
+      '  exit 1',
+      'fi'
+    )
+  }
+
+  lines.push(
     'PREV_OLD_BK=$(mktemp -d)',
-    '[ -e "$B/$S.old" ] && mv "$B/$S.old" "$PREV_OLD_BK/$S.old"',
+    `[ -e "$B/$S.old" ] && mv "$B/$S.old" "$PREV_OLD_BK/$S.old"`,
     'for f in "${ROOT_FILES[@]}"; do',
     '  [ -f "$B/$f.old" ] && mv "$B/$f.old" "$PREV_OLD_BK/$f.old"',
     'done',
+    '[ -d "$B/node_modules.old" ] && mv "$B/node_modules.old" "$PREV_OLD_BK/node_modules.old"',
+    `[ -f "$B/${marker}" ] && mv "$B/${marker}" "$PREV_OLD_BK/${marker}"`,
     '',
     'if [ -d "$B/$S" ]; then mv "$B/$S" "$B/$S.old"; fi',
     'mv "$N/$S" "$B/$S"',
     'SWAPPED+=("$S")',
+    'MARKER_LINES+=("$S")',
     '',
     'for f in "${ROOT_FILES[@]}"; do',
     '  if [ -f "$B/$f" ]; then mv "$B/$f" "$B/$f.old"; fi',
     '  mv "$N/$f" "$B/$f"',
     '  SWAPPED+=("$f")',
-    'done',
+    '  MARKER_LINES+=("$f")',
+    'done'
+  )
+
+  if (auto) {
+    lines.push(
+      '',
+      'if [ -d "$B/node_modules" ]; then mv "$B/node_modules" "$B/node_modules.old"; fi',
+      'mv "$DEPS_STAGING/node_modules" "$B/node_modules"',
+      'SWAPPED+=("node_modules")',
+      'MARKER_LINES+=("node_modules")',
+      'rm -rf "$DEPS_STAGING"'
+    )
+  } else if (opts.depsUnchanged) {
+    lines.push('', 'rm -rf "$B/node_modules.old"')
+  }
+
+  lines.push(
+    '',
+    'MARKER_TMP=$(mktemp)',
+    'printf \'%s\\n\' "${MARKER_LINES[@]}" > "$MARKER_TMP"',
+    `mv -f "$MARKER_TMP" "$B/${marker}"`,
     '',
     'rm -rf "$N"',
     'N=""',
@@ -169,7 +272,7 @@ export function buildBackendInstallScript(opts: BackendInstallScriptOpts): strin
     'TMP=""',
     'trap - EXIT',
     'exit 0'
-  ]
+  )
   return lines.join('\n')
 }
 
@@ -199,13 +302,42 @@ export function buildBackendRestoreScript(opts: BackendRestoreScriptOpts): strin
       ? 'ROOT_FILES=(' + opts.rootFiles.map((f) => quoteShellSingle(f)).join(' ') + ')'
       : 'ROOT_FILES=()'
 
+  const marker = DEPLOYHUB_SWAP_MARKER
   const lines = [
     'set -e',
     'umask 077',
     'B=' + B,
     'S=' + S,
     rootArray,
+    'restore_item() {',
+    '  local item="$1"',
+    '  if [ "$item" = "$S" ] || [ "$item" = "node_modules" ]; then',
+    '    if [ -e "$B/$item.old" ]; then',
+    '      rm -rf "$B/$item"',
+    '      mv "$B/$item.old" "$B/$item"',
+    '      echo "RESTORED:$item" >&2',
+    '    else',
+    '      echo "SKIPPED:$item (no .old)" >&2',
+    '    fi',
+    '  else',
+    '    if [ -f "$B/$item.old" ]; then',
+    '      rm -f "$B/$item"',
+    '      mv "$B/$item.old" "$B/$item"',
+    '      echo "RESTORED:$item" >&2',
+    '    else',
+    '      echo "SKIPPED:$item (no .old)" >&2',
+    '    fi',
+    '  fi',
+    '}',
     'ANY=0',
+    `if [ -f "$B/${marker}" ]; then`,
+    '  while IFS= read -r line || [ -n "$line" ]; do',
+    '    [ -z "$line" ] && continue',
+    '    restore_item "$line"',
+    '  done < "$B/' + marker + '"',
+    '  exit 0',
+    'fi',
+    'echo "NOTE: no ' + marker + '; restoring code items only (node_modules not restored)" >&2',
     '[ -e "$B/$S.old" ] && ANY=1',
     'for f in "${ROOT_FILES[@]}"; do',
     '  [ -f "$B/$f.old" ] && ANY=1',
@@ -214,21 +346,9 @@ export function buildBackendRestoreScript(opts: BackendRestoreScriptOpts): strin
     '  echo "no previous version to restore" >&2',
     `  exit ${BACKEND_RESTORE_EXIT_NO_PREVIOUS}`,
     'fi',
-    'if [ -d "$B/$S.old" ]; then',
-    '  rm -rf "$B/$S"',
-    '  mv "$B/$S.old" "$B/$S"',
-    '  echo "RESTORED:$S" >&2',
-    'else',
-    '  echo "SKIPPED:$S (no .old)" >&2',
-    'fi',
+    'restore_item "$S"',
     'for f in "${ROOT_FILES[@]}"; do',
-    '  if [ -f "$B/$f.old" ]; then',
-    '    rm -f "$B/$f"',
-    '    mv "$B/$f.old" "$B/$f"',
-    '    echo "RESTORED:$f" >&2',
-    '  else',
-    '    echo "SKIPPED:$f (no .old)" >&2',
-    '  fi',
+    '  restore_item "$f"',
     'done',
     'exit 0'
   ]
@@ -248,21 +368,10 @@ export type InstallDepsScriptOpts = {
 }
 
 /** Runs npm ci/install with optional timeout 900s. shellInit is applied by DeployEngine.execRemote. */
+/** Legacy standalone npm install (staging installs use buildBackendInstallScript). */
 export function buildInstallDepsScript(opts: InstallDepsScriptOpts): string {
   const root = quoteShellSingle(opts.backendRoot.replace(/\/+$/, ''))
-  const npmInner = opts.hasLockFile
-    ? 'npm ci --omit=dev --no-audit --no-fund'
-    : 'npm install --omit=dev --no-audit --no-fund'
-  const npmQuoted = quoteShellSingle(npmInner)
-  return [
-    'set -e',
-    'cd ' + root,
-    'if command -v timeout >/dev/null 2>&1; then',
-    '  timeout 900 bash -lc ' + npmQuoted,
-    'else',
-    '  bash -lc ' + npmQuoted,
-    'fi'
-  ].join('\n')
+  return ['set -e', ...npmInstallLinesForCd(root, opts.hasLockFile)].join('\n')
 }
 
 const POSIX_ABS = /^\/([^/\0]+(\/[^/\0]+)*)?\/?$/
