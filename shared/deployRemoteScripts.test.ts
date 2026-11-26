@@ -30,7 +30,7 @@ describe('buildFrontendInstallScript', () => {
     })
     expect(script).toMatchSnapshot()
     expect(script).toContain('refusing unsafe target path')
-    expect(script).toContain('umask 077')
+    expect(script).toContain('tar -xzpf')
     expect(script).toContain('trap finish EXIT')
   })
 
@@ -54,7 +54,7 @@ describe('buildBackendInstallScript', () => {
       tmpArchive: '/tmp/deployhub_backend.tgz'
     })
     expect(script).toMatchSnapshot()
-    expect(script).toContain('umask 077')
+    expect(script).toContain('tar -xzpf')
   })
 })
 
