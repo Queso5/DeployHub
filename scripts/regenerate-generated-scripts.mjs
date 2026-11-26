@@ -2,6 +2,7 @@ import { writeFileSync } from 'fs'
 import {
   buildBackendInstallScript,
   buildBackendRestoreScript,
+  buildFinalizeScript,
   buildFrontendInstallScript,
   buildInstallDepsScript,
   buildRestartScript
@@ -12,7 +13,7 @@ const fence = (body) => ['```bash', body, '```'].join('\n')
 const sections = ['# Generated remote install scripts', '', 'Redacted placeholders only.', '']
 
 sections.push(
-  '## buildBackendInstallScript — installDeps auto (deps changed)',
+  '## buildInstallScript (backend, installDeps auto)',
   '',
   fence(
     buildBackendInstallScript({
@@ -28,7 +29,7 @@ sections.push(
 )
 
 sections.push(
-  '## buildBackendInstallScript — code-only (deps unchanged)',
+  '## buildInstallScript (backend, code-only)',
   '',
   fence(
     buildBackendInstallScript({
@@ -43,7 +44,7 @@ sections.push(
 )
 
 sections.push(
-  '## buildFrontendInstallScript',
+  '## buildInstallScript (frontend dist)',
   '',
   fence(
     buildFrontendInstallScript({
@@ -56,20 +57,33 @@ sections.push(
 )
 
 sections.push(
-  '## buildBackendRestoreScript',
+  '## buildFinalizeScript',
+  '',
+  fence(buildFinalizeScript('/var/www/app/api')),
+  ''
+)
+
+sections.push(
+  '## buildRollbackScript',
   '',
   fence(
     buildBackendRestoreScript({
       target: '/var/www/app/api',
       sourceFolder: 'src',
-      rootFiles: ['package.json', 'package-lock.json', 'server.js']
+      rootFiles: ['package.json', 'package-lock.json', 'server.js'],
+      plan: [
+        { item: 'src', had: 1, kind: 'dir' },
+        { item: 'package.json', had: 1, kind: 'file' },
+        { item: 'package-lock.json', had: 1, kind: 'file' },
+        { item: 'server.js', had: 1, kind: 'file' }
+      ]
     })
   ),
   ''
 )
 
 sections.push(
-  '## buildInstallDepsScript',
+  '## buildInstallDepsScript (standalone)',
   '',
   fence(buildInstallDepsScript({ backendRoot: '/var/www/app/api', hasLockFile: true })),
   ''

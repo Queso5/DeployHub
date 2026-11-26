@@ -25,7 +25,8 @@ jobs:
   verify-linux:
     runs-on: ubuntu-latest
     env:
-      ELECTRON_SKIP_BINARY_DOWNLOAD: 1
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      REQUIRE_EXEC_TESTS: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -36,4 +37,15 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm test -- --reporter=verbose 2>&1 | tee vitest-linux.log
-      - run: grep -E 'Test Files|Tests ' vitest-linux.log | tail -3
+      - name: Vitest summary (must have 0 skipped)
+        run: |
+          echo "--- vitest summary ---"
+          grep -E 'Test Files|Tests ' vitest-linux.log | tail -5
+          if grep -E 'Tests\s+[0-9]+ passed \| [1-9][0-9]* skipped' vitest-linux.log; then
+            echo "FAIL: ubuntu job must not skip tests (REQUIRE_EXEC_TESTS=1)"
+            exit 1
+          fi
+          if grep -E 'Test Files.*\|.*[1-9][0-9]* skipped' vitest-linux.log; then
+            echo "FAIL: ubuntu job must not skip test files (REQUIRE_EXEC_TESTS=1)"
+            exit 1
+          fi

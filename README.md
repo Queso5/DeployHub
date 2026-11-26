@@ -13,27 +13,10 @@ This is an Electron + React port of the WinUI 3 app in `C:\Users\Tejas\Desktop\D
 ## Prerequisites
 
 - **Git** and **Node/npm** on PATH (or use in-app **Download Node** for frontend builds only)
-- **Docker Desktop** (optional) for one-command verify/test/build — see [Docker](#docker)
 - **tar** (included on Windows 10+)
 - SSH private key (`.pem`, OpenSSH, or `.ppk`; encrypted `.ppk` works best with [PuTTY puttygen](https://www.putty.org/) on PATH)
 - Or generate/import keys under **SSH Keys** in the app (`%AppData%\DeployHub\ssh-keys\`)
 - Each repo needs `deploy.config.json` in the project root (see `resources/deploy.config.example.json`)
-
-## Docker
-
-Requires [Docker Desktop](https://www.docker.com/products/docker-desktop/) (Engine running).
-
-| Goal | Command |
-|------|---------|
-| Verify project (install in container, test, build) | `docker compose up --build` or `npm run docker:run` |
-| Windows: verify + open the app | `.\run.ps1` |
-| Linux / WSL: verify + dev in Docker | `./run.sh` |
-| Dev only (profile) | `npm run docker:dev` |
-| Interactive shell in the image | `npm run docker:shell` |
-
-**Windows note:** The Electron window uses native Windows binaries. Docker runs **tests and production build** reliably for every clone; `.\run.ps1` runs that verify step, then `npm run dev` on the host when Node.js is installed. You do not need a global Node install just to confirm the repo — `docker compose up --build` is enough.
-
-**Linux / WSL:** Set `DISPLAY` (WSLg on Windows 11 sets this automatically) for a visible UI in the `dev` profile, or use `xvfb` headless when it is unset.
 
 ## Develop
 
@@ -41,6 +24,16 @@ Requires [Docker Desktop](https://www.docker.com/products/docker-desktop/) (Engi
 npm install
 npm run dev
 ```
+
+On Windows you can also run `.\run.ps1` (runs `npm run dev` after `npm ci` if needed).
+
+### Tests
+
+- **Windows (`npm test`):** unit tests run; bash **exec** tests (remote install scripts) are skipped.
+- **CI (GitHub Actions `ubuntu-latest`):** full suite including exec tests; job sets `REQUIRE_EXEC_TESTS=1` and must finish with **0 skipped**.
+- **Optional locally:** run `npm test` on Linux or WSL (bash + tar on PATH) to execute the same exec tests as CI.
+
+Push to `main`; the `verify-linux` workflow must be green with 0 skipped before relying on script changes.
 
 **Menu bar:** **File → Open settings.json in editor** opens `%AppData%\DeployHub\settings.json` in your default editor (e.g. Notepad, VS Code). Use this to fix `knownHosts`, projects, or other saved settings. Shortcut: **Ctrl+Shift+,**.
 

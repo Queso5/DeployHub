@@ -13,10 +13,7 @@
     "lint": "eslint .",
     "format": "prettier --check .",
     "format:write": "prettier --write .",
-    "docker:verify": "docker compose build && docker compose run --rm verify",
-    "docker:run": "docker compose up --build",
-    "docker:dev": "docker compose --profile dev run --rm dev",
-    "docker:shell": "docker compose run --rm verify shell"
+    "scripts:regenerate": "npx tsx scripts/regenerate-generated-scripts.mjs"
   },
   "author": "",
   "license": "MIT",

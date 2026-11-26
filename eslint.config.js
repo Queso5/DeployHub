@@ -12,7 +12,6 @@ export default tseslint.config(
       'dist/**',
       'node_modules/**',
       'scripts/**',
-      'docker/**',
       '**/*.d.ts',
       '**/*.js',
       'electron/preload/index.js',
