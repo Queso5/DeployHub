@@ -24,7 +24,7 @@ This is an Electron + React port of the WinUI 3 app in `C:\Users\Tejas\Desktop\D
 - **tar** (included on Windows 10+)
 - SSH private key (`.pem`, OpenSSH, or `.ppk`; encrypted `.ppk` works best with [PuTTY puttygen](https://www.putty.org/) on PATH)
 - Or generate/import keys under **SSH Keys** in the app (`%AppData%\DeployHub\ssh-keys\`)
-- Each repo needs `deploy.config.json` in the project root (see `resources/deploy.config.example.json`)
+- Each repo needs `deploy.config.json` in the project root (see `resources/deploy.config.example.json`). Real configs may use `//` comments (parsed by DeployHub). Optional: `user`, `shellInit`, `backup` (`enabled`, `keep`), backend `health`, `installDeps` (`warn` | `auto` | `fail`).
 
 ## Develop
 

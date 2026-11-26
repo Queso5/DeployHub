@@ -7,6 +7,7 @@ type Props = {
   config: DeployConfig
   branch: string
   dirty: boolean
+  closing?: boolean
   onConfirm: () => void
   onCancel: () => void
 }
@@ -16,12 +17,13 @@ export function ConfirmDeployModal({
   config,
   branch,
   dirty,
+  closing,
   onConfirm,
   onCancel
 }: Props) {
   if (dirty) {
     return (
-      <Modal title="Deploy blocked" onClose={onCancel}>
+      <Modal title="Deploy blocked" onClose={onCancel} closing={closing}>
         <p className="callout callout-danger" role="alert">
           <strong>{effectiveProjectName(project)}</strong> has uncommitted changes. Commit, discard,
           or stash your work before deploying so production matches a known revision.
@@ -42,7 +44,7 @@ Frontends:  ${config.frontends.map((f) => f.local).join(', ') || '—'}
 Backends:   ${config.backends.map((b) => b.local).join(', ') || '—'}`
 
   return (
-    <Modal title="Deploy to production?" onClose={onCancel}>
+    <Modal title="Deploy to production?" onClose={onCancel} closing={closing}>
       <pre>{body}</pre>
       <ModalActions>
         <button type="button" className="btn" onClick={onCancel}>

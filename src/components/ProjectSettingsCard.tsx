@@ -4,24 +4,19 @@ import { effectiveProjectName } from '@shared/types'
 
 export type ProjectDraft = SavedProject & { passphraseInput: string }
 
+export function projectListTitle(draft: ProjectDraft): string {
+  const name = draft.displayName.trim()
+  return name || 'New project'
+}
+
 type Props = {
   draft: ProjectDraft
-  search: string
-  expanded?: boolean
   onChange: (draft: ProjectDraft) => void
   onSave: () => void
   onRemove: () => void
 }
 
-export function ProjectSettingsCard({
-  draft,
-  search,
-  expanded: expandDefault,
-  onChange,
-  onSave,
-  onRemove
-}: Props) {
-  const [expanded, setExpanded] = useState(expandDefault ?? !draft.projectPath)
+export function ProjectSettingsDetail({ draft, onChange, onSave, onRemove }: Props) {
   const [status, setStatus] = useState('')
   const [statusIsError, setStatusIsError] = useState(false)
   const [managedKeys, setManagedKeys] = useState<{ id: string; name: string; privateKeyPath: string }[]>([])
@@ -32,9 +27,8 @@ export function ProjectSettingsCard({
   const idUser = useId()
   const idPassphrase = useId()
 
-  const name = effectiveProjectName(draft)
-  const hay = `${name} ${draft.projectPath}`.toLowerCase()
-  if (search.trim() && !hay.includes(search.trim().toLowerCase())) return null
+  const title = effectiveProjectName(draft)
+  const pathLabel = draft.projectPath || 'No folder selected'
 
   useEffect(() => {
     window.deployHub.sshKeys.list().then((r) => {
@@ -63,32 +57,24 @@ export function ProjectSettingsCard({
   }, [draft.projectPath])
 
   return (
-    <div className="card">
-      <button
-        type="button"
-        className="card-header"
-        onClick={() => setExpanded((v) => !v)}
-        aria-expanded={expanded}
-        aria-controls={`${idDisplay}-panel`}
-      >
-        <div>
-          <div className="card-title" title={name}>
-            {name}
-          </div>
-          <div className="card-path" title={draft.projectPath || undefined}>
-            {draft.projectPath || 'No folder selected'}
-          </div>
-        </div>
-        <span
-          className={statusIsError ? 'callout callout-danger callout-inline' : 'field-hint'}
+    <article className="project-settings-detail">
+      <header className="project-settings-detail-header">
+        <h2 className="deploy-detail-title" title={title}>
+          {title}
+        </h2>
+        <p className="deploy-detail-path" title={draft.projectPath || undefined}>
+          {pathLabel}
+        </p>
+        <p
+          className={statusIsError ? 'callout callout-danger callout-inline' : 'field-hint project-settings-status'}
           role={statusIsError ? 'alert' : 'status'}
           title={status}
         >
           {status}
-        </span>
-      </button>
-      {expanded && (
-        <div id={`${idDisplay}-panel`} className="form-grid">
+        </p>
+      </header>
+      <div className="project-settings-form-wrap">
+        <div className="form-grid">
           <label htmlFor={idDisplay}>
             Display name
             <input
@@ -166,17 +152,17 @@ export function ProjectSettingsCard({
               onChange={(e) => onChange({ ...draft, passphraseInput: e.target.value })}
             />
           </label>
-          <div className="card-actions">
-            <button type="button" className="btn btn-primary" onClick={onSave}>
-              Save
-            </button>
-            <button type="button" className="btn btn-danger" onClick={onRemove}>
-              Remove
-            </button>
-          </div>
         </div>
-      )}
-    </div>
+      </div>
+      <div className="detail-form-footer">
+        <button type="button" className="btn btn-primary" onClick={onSave}>
+          Save
+        </button>
+        <button type="button" className="btn btn-danger" onClick={onRemove}>
+          Remove
+        </button>
+      </div>
+    </article>
   )
 }
 

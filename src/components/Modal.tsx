@@ -37,6 +37,7 @@ type ModalProps = {
   wide?: boolean
   closeOnBackdrop?: boolean
   dismissible?: boolean
+  closing?: boolean
   initialFocusRef?: RefObject<HTMLElement | null>
 }
 
@@ -47,6 +48,7 @@ export function Modal({
   wide,
   closeOnBackdrop = true,
   dismissible = true,
+  closing = false,
   initialFocusRef
 }: ModalProps) {
   const titleId = useId()
@@ -120,10 +122,12 @@ export function Modal({
   }, [dismissible, initialFocusRef, onClose])
 
   const panelClass = `modal${wide ? ' modal-wide' : ''}`
+  const exitState = closing ? 'closing' : 'open'
 
   return createPortal(
     <div
       className="modal-backdrop"
+      data-state={exitState}
       onClick={(e) => {
         if (e.target !== e.currentTarget) return
         if (closeOnBackdrop && dismissible) onClose()
@@ -132,6 +136,7 @@ export function Modal({
       <div
         ref={dialogRef}
         className={panelClass}
+        data-state={exitState}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}

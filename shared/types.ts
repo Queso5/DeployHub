@@ -1,8 +1,11 @@
-import { parseInstallDepsMode } from './backendDeps'
 import { parseDeployBackupConfig, type DeployBackupConfig } from './deployBackupConfig'
 
 function parseInstallDepsFromConfig(raw: unknown, label: string) {
-  return parseInstallDepsMode(raw, label)
+  if (raw === undefined || raw === null || raw === '') return undefined
+  if (raw === 'warn' || raw === 'auto' || raw === 'fail') return raw
+  throw new Error(
+    `deploy.config.json: backend '${label}' installDeps must be "warn", "auto", or "fail".`
+  )
 }
 
 function basename(p: string): string {

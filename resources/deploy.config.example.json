@@ -1,20 +1,12 @@
 {
-  // Put this file in the ROOT of your project (next to the frontend/backend folders),
-  // and rename it to deploy.config.json
   "host": "YOUR.DROPLET.IP",
   "port": 22,
-
-  // Optional: download current server files locally before upload (default enabled, keep 3 versions).
-  // "backup": { "enabled": true, "keep": 3 },
-
-  // Only needed if 'pm2' is not found over SSH (e.g. installed through nvm):
-  // "shellInit": "source ~/.nvm/nvm.sh",
-
   "frontends": [
     {
       "local": "frontend-ess",
       "remotePath": "/var/www/abstart-test/frontend-ess",
-      "build": "npm run build"
+      "build": "npm run build",
+      "distFolder": "dist"
     }
   ],
   "backends": [
@@ -22,10 +14,7 @@
       "local": "backend-hr",
       "remotePath": "/var/www/abstart-test/backend-main",
       "pm2": "YOUR-PM2-APP-NAME",
-      "sourceFolder": "src",
-      // Optional post-deploy health check (pm2 status always checked unless enabled: false):
-      // "health": { "waitSeconds": 10, "httpUrl": "http://127.0.0.1:5000/api/health", "expectStatus": 200 },
-      // "installDeps": "warn"  // auto: staging npm + node_modules swap; needs ~2x node_modules disk when node_modules exists
+      "sourceFolder": "src"
     }
   ]
 }

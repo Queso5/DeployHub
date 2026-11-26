@@ -78,6 +78,16 @@ export default function App() {
     logsBusyRef.current = logsBusy
   }, [logsBusy])
 
+  const prevDeployProjectRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (page !== 'deploy' || selectedId == null) return
+    if (deployBusy || logsBusy) return
+    if (prevDeployProjectRef.current === selectedId) return
+    prevDeployProjectRef.current = selectedId
+    logStore.clear()
+    setOutputStatus('Ready')
+  }, [page, selectedId, deployBusy, logsBusy])
+
   const appendLog = useCallback((line: string) => {
     logStore.append(line)
     if (line.includes('— logs stopped —')) {
@@ -88,7 +98,6 @@ export default function App() {
       return
     }
     if (deployBusyRef.current) setOutputStatus('Deploy in progress…')
-    else if (!logsBusyRef.current) setOutputStatus('Active')
   }, [])
 
   useEffect(() => {
@@ -144,7 +153,21 @@ export default function App() {
     setSettings(next)
   }
 
-  const selectListId = useCallback((id: string) => setSelectedId(id), [])
+  const selectListId = useCallback((id: string) => {
+    setSelectedId((prev) => {
+      if (
+        prev !== id &&
+        page === 'deploy' &&
+        !deployBusyRef.current &&
+        !logsBusyRef.current
+      ) {
+        logStore.clear()
+        setOutputStatus('Ready')
+        prevDeployProjectRef.current = id
+      }
+      return id
+    })
+  }, [page])
 
   const commitSidebarWidth = useCallback((w: number) => saveStoredLayout({ sidebarWidth: w }), [])
 

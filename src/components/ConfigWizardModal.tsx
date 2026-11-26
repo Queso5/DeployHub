@@ -6,6 +6,7 @@ type Props = {
   projectName: string
   folders: string[]
   suggestions: Record<string, boolean>
+  closing?: boolean
   onClose: () => void
   onCreated: (savedPath: string | null) => void
 }
@@ -14,6 +15,7 @@ export function ConfigWizardModal({
   projectName,
   folders,
   suggestions,
+  closing,
   onClose,
   onCreated
 }: Props) {
@@ -38,7 +40,7 @@ export function ConfigWizardModal({
   }
 
   return (
-    <Modal title={`Set up deploy.config.json — ${projectName}`} onClose={onClose}>
+    <Modal title={`Set up deploy.config.json — ${projectName}`} onClose={onClose} closing={closing}>
       <p className="text-muted text-sm">
         Select folders to include and mark each as Frontend or Backend. Edit host, remoteRoot, and pm2 names after saving.
       </p>
