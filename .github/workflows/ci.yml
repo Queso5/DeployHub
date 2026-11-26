@@ -34,4 +34,6 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
-      - run: npm test
+      - run: npm run lint
+      - run: npm test -- --reporter=verbose 2>&1 | tee vitest-linux.log
+      - run: grep -E 'Test Files|Tests ' vitest-linux.log | tail -3

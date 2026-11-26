@@ -22,7 +22,7 @@
       "sourceFolder": "src",
       // Optional post-deploy health check (pm2 status always checked unless enabled: false):
       // "health": { "waitSeconds": 10, "httpUrl": "http://127.0.0.1:5000/api/health", "expectStatus": 200 },
-      // "installDeps": "warn"
+      // "installDeps": "warn"  // auto: staging npm + node_modules swap; needs ~2x node_modules disk when node_modules exists
     }
   ]
 }

@@ -56,7 +56,7 @@ npm run dist
 
 ## What the server install never touches
 
-**Backend:** `.env`, `uploads`, `shared`, `node_modules` are left alone. Deploy replaces `src`, `package.json`, `package-lock.json`, and `server.js` (each previous copy kept as `*.old` / `src.old` for rollback).
+**Backend:** `.env`, `uploads`, `shared`, and other paths outside the swap set are left alone. Deploy replaces `src`, `package.json`, `package-lock.json`, and `server.js` (each previous copy kept as `*.old` / `src.old` for rollback). With `installDeps: "auto"` and changed dependencies, `node_modules` is also swapped using the same trap/rollback.
 
 **Frontend:** the `dist` folder under each remote frontend path is replaced (`dist.old` kept for rollback); other files in that remote folder are not removed.
 
@@ -66,13 +66,17 @@ npm run dist
 |-------|----------|
 | `warn` (default) | Log when `package.json` / lock hash differs or `node_modules` is missing |
 | `fail` | Abort before swapping files |
-| `auto` | After file swap, run `npm ci --omit=dev` (or `npm install` without lockfile) on the server |
+| `auto` | Before swapping live files, install deps into `.deployhub-deps-staging`, then swap `node_modules` with the same trap/rollback as `src` and root files |
 
 ```json
 "installDeps": "auto"
 ```
 
-**Rollback note:** code rollback restores `src` / root files from `*.old` only. `node_modules` is **not** reverted. After rollback, old code may still run against the newest installed dependencies.
+**Disk space (auto):** when `node_modules` already exists, the remote script requires roughly **current `node_modules` size + 200 MB** free on the same filesystem before running npm.
+
+**Marker file:** each successful backend swap writes `.deployhub-last-swap` (one swapped item name per line). Health-check rollback restores only items listed there (including `node_modules` when this deploy swapped it). Older installs without a marker restore code files only.
+
+**Native addons:** dependencies are built in the staging directory, then moved into place. Projects with native modules (e.g. bcrypt, sharp) should be verified once on a staging server.
 
 ## Manual test checklist
 
