@@ -3,7 +3,7 @@ import { createHash } from 'crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'fs'
 import { join, relative } from 'path'
 
-export const DEPLOYHUB_SWAP_MARKER = '.deployhub-last-swap'
+import { DEPLOYHUB_PREV_ASIDE, DEPLOYHUB_SWAP_MARKER } from './deployRemoteScripts'
 
 export function resolveRealBinary(binName: string): string {
   const r = spawnSync('bash', ['-c', `command -v ${binName}`], { encoding: 'utf8' })
@@ -177,12 +177,13 @@ export function assertExecCleanup(
     problems.push(`archive still exists: ${archive}`)
   }
   const temps = listDeployhubTempNames(server)
-  const badTemps = temps.filter((t) => !t.startsWith('.deployhub-prev-'))
+  const allowed = new Set([DEPLOYHUB_PREV_ASIDE, DEPLOYHUB_SWAP_MARKER])
+  const badTemps = temps.filter((t) => !allowed.has(t) && t !== DEPLOYHUB_SWAP_MARKER)
   if (badTemps.length) {
-    problems.push(`leftover .deployhub-* (non-prev): ${badTemps.join(', ')}`)
+    problems.push(`leftover .deployhub-* (non-aside): ${badTemps.join(', ')}`)
   }
-  if (temps.length && badTemps.length === 0 && temps.some((t) => t.startsWith('.deployhub-prev-'))) {
-    ctx.note = (ctx.note ? `${ctx.note}; ` : '') + `kept prev backup dirs: ${temps.join(', ')}`
+  if (temps.includes(DEPLOYHUB_PREV_ASIDE)) {
+    ctx.note = (ctx.note ? `${ctx.note}; ` : '') + `kept aside: ${DEPLOYHUB_PREV_ASIDE}`
   }
   const after = snapshotDir(server)
   if (!snapshotsEqual(after, snapBefore)) {
@@ -278,7 +279,7 @@ exec '${real.replace(/'/g, `'\\''`)}' "$@"
 export function listDeployhubTempNames(serverRoot: string): string[] {
   if (!existsSync(serverRoot)) return []
   return readdirSync(serverRoot).filter(
-    (n) => n.startsWith('.deployhub-') && n !== DEPLOYHUB_SWAP_MARKER
+    (n) => n.startsWith('.deployhub-') && n !== DEPLOYHUB_SWAP_MARKER && n !== DEPLOYHUB_PREV_ASIDE
   )
 }
 

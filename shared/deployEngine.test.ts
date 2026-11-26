@@ -91,7 +91,7 @@ describe('DeployEngine.rollbackBackendWithReport', () => {
 
     expect(report).toContain('src')
     const firstCall = execSpy.mock.calls[0] as unknown as [unknown, string] | undefined
-    expect(firstCall?.[1] ?? '').toContain('.deployhub-last-swap')
+    expect(firstCall?.[1] ?? '').toContain('.deployhub-prev')
     execSpy.mockRestore()
   })
 

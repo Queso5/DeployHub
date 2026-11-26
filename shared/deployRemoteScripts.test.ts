@@ -31,7 +31,7 @@ describe('buildFrontendInstallScript', () => {
     expect(script).toMatchSnapshot()
     expect(script).toContain('refusing unsafe target path')
     expect(script).toContain('tar -xzpf')
-    expect(script).toContain('trap finish EXIT')
+    expect(script).toContain('trap on_exit EXIT')
   })
 
   it('quotes paths with spaces', () => {
