@@ -22,7 +22,18 @@ export function buildRemoteTarStreamCommand(remoteRoot: string, existingItems: r
   if (!existingItems.length) return 'exit 42'
   const root = quoteShellSingle(remoteRoot.replace(/\/+$/, ''))
   const args = existingItems.map((i) => quoteShellSingle(i)).join(' ')
-  return `tar -czf - -C ${root} --exclude=node_modules --exclude=.git --exclude='*.old' --exclude='.deployhub-*' ${args}`
+  return [
+    `tar -czf - -C ${root}`,
+    '--exclude=node_modules',
+    '--exclude=.git',
+    "--exclude='*.old'",
+    "--exclude='.deployhub-*'",
+    '--exclude=.env',
+    "--exclude='.env.*'",
+    "--exclude='*.pem'",
+    "--exclude='*.key'",
+    args
+  ].join(' ')
 }
 
 export function buildRemoteDuEstimateCommand(remoteRoot: string, items: readonly string[]): string {

@@ -6,6 +6,8 @@ One-click deploy: pick project → pick branch → Deploy.
 
 Flow: git checkout/pull → npm run build (frontends) → pack → SFTP upload → install → pm2 restart → live logs.
 
+**Local backups (library):** When the deploy engine is wired, each deploy can download the current server tree into a chosen `DeployHub-Backups` folder first. Archives exclude `node_modules`, `.git`, `.env`, `.env.*`, `*.pem`, and `*.key` (`.env.example` is kept when present). `meta.json` records excluded secret pattern names only — never file contents. GNU `tar` exit code **1** (“file changed as we read it”) does not abort a deploy if the downloaded archive still verifies.
+
 This is an Electron + React port of the WinUI 3 app in `C:\Users\Tejas\Desktop\DeployHub`, with the same `deploy.config.json` format and `%AppData%\DeployHub\settings.json` location.
 
 ## Prerequisites

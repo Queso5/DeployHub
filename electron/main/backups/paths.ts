@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, realpathSync } from 'fs'
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'path'
+import { isAbsolute, join, relative, resolve, sep } from 'path'
 import { isBackupId } from './backupIds'
 
 export const DEPLOYHUB_BACKUPS_DIR = 'DeployHub-Backups'

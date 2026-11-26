@@ -15,7 +15,8 @@ export const backupMetaSchema = z.object({
   replacedBy: z.string().optional(),
   previousCommit: z.string().optional(),
   kind: backupKindSchema,
-  verified: z.boolean().optional()
+  verified: z.boolean().optional(),
+  excludedSecretPatterns: z.array(z.string()).optional()
 })
 
 export type BackupMeta = z.infer<typeof backupMetaSchema>

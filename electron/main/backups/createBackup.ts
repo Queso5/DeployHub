@@ -9,7 +9,16 @@ import { buildRemoteDuEstimateCommand, buildRemoteTarStreamCommand } from './rem
 import { hashStreamPipe, verifyArchiveReadable, verifySha256 } from './verify'
 import { resolveTargetBackupsDir } from './paths'
 
-export const REMOTE_NOTHING_TO_BACKUP = 42
+import {
+  applyRemoteTarExitPolicy,
+  type RemoteStreamClose
+} from './remoteTarExit'
+import { REMOTE_NOTHING_TO_BACKUP } from './remoteTarExit'
+import { BACKUP_SECRET_EXCLUDE_PATTERNS, assertNoSecretPathsInArchive } from './secretArchivePolicy'
+import { targetBackupMutex } from './targetMutex'
+import { listTarEntries } from './verify'
+
+export { REMOTE_NOTHING_TO_BACKUP }
 
 export type BackupProgressHandler = (bytes: number) => void
 
@@ -18,7 +27,7 @@ export type RemoteBackupExec = {
   execStream(command: string): Promise<{
     stdout: Readable
     stderr: string[]
-    close: Promise<number>
+    close: Promise<RemoteStreamClose>
   }>
 }
 
@@ -38,6 +47,7 @@ export type CreateBackupInput = {
   kind: BackupMeta['kind']
   remote: RemoteBackupExec
   onProgress?: BackupProgressHandler
+  onWarning?: (message: string) => void
 }
 
 export type CreateBackupResult =
@@ -65,6 +75,11 @@ function writeMetaAtomic(dir: string, meta: BackupMeta): void {
 }
 
 export async function createBackup(input: CreateBackupInput): Promise<CreateBackupResult> {
+  const lockKey = targetBackupMutex.targetKey(input.projectId, input.targetId)
+  return targetBackupMutex.run(lockKey, () => createBackupUnlocked(input))
+}
+
+async function createBackupUnlocked(input: CreateBackupInput): Promise<CreateBackupResult> {
   const targetDir = resolveTargetBackupsDir(input.backupsRoot, input.projectSlug, input.targetSlug)
   mkdirSync(targetDir, { recursive: true })
   removeStalePartials(targetDir)
@@ -90,7 +105,6 @@ export async function createBackup(input: CreateBackupInput): Promise<CreateBack
   const tgzPath = join(partialDir, 'backup.tgz')
 
   const tarCmd = buildRemoteTarStreamCommand(input.remoteRoot, input.existingItems)
-  let exitCode: number
   let sha256 = ''
   let sizeBytes = 0
 
@@ -101,19 +115,34 @@ export async function createBackup(input: CreateBackupInput): Promise<CreateBack
       sizeBytes = n
       input.onProgress?.(n)
     })
-    exitCode = await stream.close
+    const close = await stream.close
     sha256 = await hashPromise.sha256
     const errText = stream.stderr.join('')
-    if (exitCode === REMOTE_NOTHING_TO_BACKUP) {
+    if (close.exitCode === REMOTE_NOTHING_TO_BACKUP) {
       rmSync(partialDir, { recursive: true, force: true })
       return { ok: true, skipped: true, reason: 'nothing-to-back-up' }
     }
-    if (exitCode !== 0) {
-      throw new Error(`Remote backup tar failed (exit ${exitCode}): ${errText}`.trim())
+
+    let archiveVerified = false
+    try {
+      await verifyArchiveReadable(tgzPath, input.existingItems)
+      const entries = await listTarEntries(tgzPath)
+      assertNoSecretPathsInArchive(entries)
+      await verifySha256(tgzPath, sha256)
+      archiveVerified = true
+    } catch (verifyErr) {
+      archiveVerified = false
+      if (close.exitCode === 0 || close.exitCode === 1) throw verifyErr
     }
 
-    await verifyArchiveReadable(tgzPath, input.existingItems)
-    await verifySha256(tgzPath, sha256)
+    applyRemoteTarExitPolicy({
+      close,
+      archiveVerified,
+      onWarning: (m) => input.onWarning?.(errText ? `${m} ${errText}`.trim() : m)
+    })
+    if (!archiveVerified) {
+      throw new Error('Backup archive verification failed')
+    }
 
     const meta: BackupMeta = {
       projectId: input.projectId,
@@ -128,7 +157,8 @@ export async function createBackup(input: CreateBackupInput): Promise<CreateBack
       replacedBy: input.replacedBy,
       previousCommit: input.previousCommit,
       kind: input.kind,
-      verified: true
+      verified: true,
+      excludedSecretPatterns: [...BACKUP_SECRET_EXCLUDE_PATTERNS]
     }
     writeMetaAtomic(partialDir, meta)
     const finalDir = join(targetDir, backupId)

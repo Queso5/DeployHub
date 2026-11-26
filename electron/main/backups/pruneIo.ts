@@ -2,8 +2,24 @@ import { existsSync, readdirSync, realpathSync, rmSync } from 'fs'
 import { join } from 'path'
 import { assertPathInsideRoot, resolveTargetBackupsDir } from './paths'
 import { selectBackupDirsToPrune } from './prune'
+import { targetBackupMutex } from './targetMutex'
 
-export function pruneBackupsIo(
+export async function pruneBackupsIo(
+  backupsRoot: string,
+  projectSlug: string,
+  targetSlug: string,
+  keep: number,
+  neverDeleteId: string | undefined,
+  projectId: string,
+  targetId: string
+): Promise<string[]> {
+  const key = targetBackupMutex.targetKey(projectId, targetId)
+  return targetBackupMutex.run(key, async () =>
+    pruneBackupsIoUnlocked(backupsRoot, projectSlug, targetSlug, keep, neverDeleteId)
+  )
+}
+
+function pruneBackupsIoUnlocked(
   backupsRoot: string,
   projectSlug: string,
   targetSlug: string,

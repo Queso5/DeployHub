@@ -31,13 +31,20 @@ async function packTgz(cwd: string, archive: string, ...items: string[]): Promis
   return readFileSync(archive)
 }
 
-function fakeRemote(body: Buffer, exitCode = 0, estimateKb = '64'): RemoteBackupExec {
+function fakeRemote(
+  body: Buffer,
+  exitCode = 0,
+  estimateKb = '64',
+  closeDelayMs = 0
+): RemoteBackupExec {
   return {
     execCapture: async () => ({ code: 0, stdout: estimateKb, stderr: '' }),
     execStream: async () => ({
       stdout: Readable.from(body),
       stderr: [] as string[],
-      close: Promise.resolve(exitCode)
+      close: new Promise((resolve) => {
+        setTimeout(() => resolve({ exitCode, signal: null }), closeDelayMs)
+      })
     })
   }
 }
@@ -180,9 +187,9 @@ describe('backups module', () => {
         items: ['src'],
         existingItems: ['src'],
         kind: 'deploy',
-        remote: fakeRemote(Buffer.from('x'), 1)
+        remote: fakeRemote(Buffer.from('x'), 2)
       })
-    ).rejects.toThrow(/Remote backup tar failed/)
+    ).rejects.toThrow(/exit 2/)
     rmSync(work, { recursive: true, force: true })
   })
 
@@ -231,7 +238,7 @@ describe('backups module', () => {
     rmSync(work, { recursive: true, force: true })
   })
 
-  it('prune IO deletes only ids inside root', () => {
+  it('prune IO deletes only ids inside root', async () => {
     const work = mkdtempSync(join(tmpdir(), 'dh-bk-prune-'))
     const root = join(work, 'bk')
     const pSlug = projectSlug('p', 'p')
@@ -242,7 +249,7 @@ describe('backups module', () => {
       mkdirSync(d, { recursive: true })
       writeFileSync(join(d, 'meta.json'), '{}')
     }
-    const deleted = pruneBackupsIo(root, pSlug, tSlug, 3, '20250104-000000')
+    const deleted = await pruneBackupsIo(root, pSlug, tSlug, 3, '20250104-000000', 'p', 't')
     expect(deleted).toEqual(['20250101-000000'])
     expect(existsSync(join(targetDir, '20250104-000000'))).toBe(true)
     rmSync(work, { recursive: true, force: true })
@@ -257,6 +264,75 @@ describe('backups module', () => {
     const removed = removeStalePartials(work)
     expect(removed).toContain('20250101-000000.partial')
     expect(existsSync(partial)).toBe(false)
+    rmSync(work, { recursive: true, force: true })
+  })
+
+  it('accepts remote tar exit 1 when archive verifies', async () => {
+    const work = mkdtempSync(join(tmpdir(), 'dh-bk-exit1-'))
+    const remote = join(work, 'remote')
+    mkdirSync(join(remote, 'src'), { recursive: true })
+    writeFileSync(join(remote, 'src', 'a.js'), '1')
+    const body = await packTgz(remote, join(work, 'b.tgz'), 'src')
+    const warnings: string[] = []
+    const res = await createBackup({
+      backupsRoot: join(work, 'bk'),
+      projectSlug: projectSlug('p', 'p'),
+      targetSlug: targetSlug('t', 't'),
+      projectId: 'p',
+      targetId: 't',
+      host: 'h',
+      remoteRoot: remote,
+      items: ['src'],
+      existingItems: ['src'],
+      kind: 'deploy',
+      remote: fakeRemote(body, 1),
+      onWarning: (m) => warnings.push(m)
+    })
+    expect(res.ok && !res.skipped).toBe(true)
+    expect(warnings.some((w) => w.includes('code 1'))).toBe(true)
+    rmSync(work, { recursive: true, force: true })
+  })
+
+  it('rejects remote tar exit 1 when archive is corrupt', async () => {
+    const work = mkdtempSync(join(tmpdir(), 'dh-bk-exit1bad-'))
+    await expect(
+      createBackup({
+        backupsRoot: join(work, 'bk'),
+        projectSlug: projectSlug('p', 'p'),
+        targetSlug: targetSlug('t', 't'),
+        projectId: 'p',
+        targetId: 't',
+        host: 'h',
+        remoteRoot: '/srv',
+        items: ['src'],
+        existingItems: ['src'],
+        kind: 'deploy',
+        remote: fakeRemote(Buffer.from([0x1f, 0x8b, 0x08]), 1)
+      })
+    ).rejects.toThrow()
+    rmSync(work, { recursive: true, force: true })
+  })
+
+  it('resolves close after stream body (exit/close ordering)', async () => {
+    const work = mkdtempSync(join(tmpdir(), 'dh-bk-order-'))
+    const remote = join(work, 'remote')
+    mkdirSync(join(remote, 'src'), { recursive: true })
+    writeFileSync(join(remote, 'src', 'a.js'), '1')
+    const body = await packTgz(remote, join(work, 'b.tgz'), 'src')
+    const res = await createBackup({
+      backupsRoot: join(work, 'bk'),
+      projectSlug: projectSlug('p', 'p'),
+      targetSlug: targetSlug('t', 't'),
+      projectId: 'p',
+      targetId: 't',
+      host: 'h',
+      remoteRoot: remote,
+      items: ['src'],
+      existingItems: ['src'],
+      kind: 'deploy',
+      remote: fakeRemote(body, 0, '64', 25)
+    })
+    expect(res.ok && !res.skipped).toBe(true)
     rmSync(work, { recursive: true, force: true })
   })
 
