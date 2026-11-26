@@ -420,4 +420,47 @@ describe.skipIf(isWin)('rollback hardening', () => {
     rmSync(work, { recursive: true, force: true })
     void snap
   })
+
+  // Regression: a buggy rollback must not rm live $F when aside-to-PREV_BK fails but $F.new exists.
+  // Phase 2 aside model replaces this script; keep the test against current .old swap behavior.
+  it('frontend preserves live dist when PREV_BK aside mv fails with dist.new staged', () => {
+    const work = mkdtempSync(join(tmpdir(), 'dh-h-fe-aside-reg-'))
+    const stg = join(work, 'stage')
+    mkdirSync(join(stg, 'dist'), { recursive: true })
+    writeFileSync(join(stg, 'dist', 'index.html'), 'NEW\n')
+    const countWork = mkdtempSync(join(tmpdir(), 'dh-h-fe-aside-k-'))
+    const countSrv = join(countWork, 'srv')
+    mkdirSync(join(countSrv, 'dist'), { recursive: true })
+    writeFileSync(join(countSrv, 'dist', 'index.html'), 'LIVE\n')
+    const arc = join(countWork, 'f.tgz')
+    packTgzWithModes(stg, arc, 'dist')
+    const countShim = makeFailingShim(join(countWork, 'mvcount'), 'mv', null)
+    runBash(
+      buildFrontendInstallScript({ target: countSrv, folderName: 'dist', tmpArchive: arc }),
+      mergeShimPathEnv([join(countWork, 'mvcount')], { ...process.env, TMPDIR: countWork })
+    )
+    const K = readShimCallCount(countShim.counterFile)
+    expect(K).toBeGreaterThanOrEqual(2)
+    rmSync(countWork, { recursive: true, force: true })
+    const srv = join(work, 'srv')
+    mkdirSync(join(srv, 'dist'), { recursive: true })
+    writeFileSync(join(srv, 'dist', 'index.html'), 'LIVE\n')
+    /** Without dist.old: #1 extract->dist.new; #2 live dist -> PREV_BK (aside) */
+    const asideFailN = 2
+    const failShim = makeFailingShim(join(work, 'mvfail'), 'mv', asideFailN)
+    const arc2 = join(work, 'f2.tgz')
+    packTgzWithModes(stg, arc2, 'dist')
+    const run = runBash(
+      buildFrontendInstallScript({ target: srv, folderName: 'dist', tmpArchive: arc2 }),
+      mergeShimPathEnv([join(work, 'mvfail')], { ...process.env, TMPDIR: work })
+    )
+    expect(readShimCallCount(failShim.counterFile)).toBeGreaterThanOrEqual(asideFailN)
+    expect(run.status).not.toBe(0)
+    expect(existsSync(join(srv, 'dist', 'index.html'))).toBe(true)
+    expect(readFileSync(join(srv, 'dist', 'index.html'), 'utf8')).toBe('LIVE\n')
+    expect(existsSync(join(srv, 'dist.new'))).toBe(false)
+    expect(readFileSync(join(stg, 'dist', 'index.html'), 'utf8')).toBe('NEW\n')
+    void K
+    rmSync(work, { recursive: true, force: true })
+  })
 })

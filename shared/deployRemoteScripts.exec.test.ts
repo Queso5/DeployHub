@@ -175,7 +175,7 @@ describe.skipIf(isWin)('deployRemoteScripts exec (bash)', () => {
     mkdirSync(join(server, 'src.old'), { recursive: true })
     writeFileSync(join(server, 'src.old', 'index.js'), 'rollback-src\n')
     writeFileSync(join(server, 'src', 'index.js'), 'broken\n')
-  writeFileSync(join(server, 'package.json.old'), '{"old":true}\n')
+    writeFileSync(join(server, 'package.json.old'), '{"old":true}\n')
     writeFileSync(join(server, 'package.json'), '{"new":true}\n')
     const script = buildBackendRestoreScript({
       target: server,
