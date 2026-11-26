@@ -18,6 +18,7 @@ import {
   buildFrontendInstallScript,
   buildInstallDepsScript
 } from './deployRemoteScripts'
+import { npmShimShellInit } from './deployRemoteScripts.execHelpers'
 
 const isWin = process.platform === 'win32'
 
@@ -233,11 +234,16 @@ exit 0
       { mode: 0o755 }
     )
     writeFileSync(join(server, 'package-lock.json'), '{}\n')
-    const script = buildInstallDepsScript({ backendRoot: server, hasLockFile: true })
+    const init = npmShimShellInit(shimDir)
+    const script = buildInstallDepsScript({ backendRoot: server, hasLockFile: true, npmShellInit: init })
     const run = runBash(script, { ...process.env, PATH: `${shimDir}:${process.env.PATH ?? ''}` })
     expect(run.status).toBe(0)
     expect(readFileSync(log, 'utf8')).toContain('ci')
-    const scriptInstall = buildInstallDepsScript({ backendRoot: server, hasLockFile: false })
+    const scriptInstall = buildInstallDepsScript({
+      backendRoot: server,
+      hasLockFile: false,
+      npmShellInit: init
+    })
     rmSync(log, { force: true })
     const run2 = runBash(scriptInstall, { ...process.env, PATH: `${shimDir}:${process.env.PATH ?? ''}` })
     expect(run2.status).toBe(0)

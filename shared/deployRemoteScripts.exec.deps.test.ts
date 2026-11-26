@@ -14,6 +14,8 @@ import {
   expectExitStatus,
   expectSnapshotsEqual,
   makeFailingShim,
+  npmShimShellInit,
+  readShimCallCount,
   snapshotDir
 } from './deployRemoteScripts.execHelpers'
 
@@ -44,14 +46,17 @@ function seedBackend(root: string, tag: string, withModules = false) {
 function makeNpmShim(
   shimRoot: string,
   mode: 'ok' | 'fail'
-): { env: NodeJS.ProcessEnv; npmrcTouched: string } {
+): { env: NodeJS.ProcessEnv; npmrcTouched: string; callLog: string; shellInit: string } {
   mkdirSync(shimRoot, { recursive: true })
   const npmrcTouched = join(shimRoot, 'saw-npmrc')
+  const callLog = join(shimRoot, 'npm.calls.log')
+  const shellInit = npmShimShellInit(shimRoot)
   const npm = join(shimRoot, 'npm')
   const body =
     mode === 'fail'
-      ? `echo simulated npm failure >&2; exit 1`
+      ? `echo "$*" >> '${callLog.replace(/'/g, `'\\''`)}'; echo simulated npm failure >&2; exit 1`
       : [
+          `echo "$*" >> '${callLog.replace(/'/g, `'\\''`)}'`,
           'mkdir -p node_modules',
           'echo "shim" > node_modules/.marker',
           `[ -f .npmrc ] && touch '${npmrcTouched.replace(/'/g, `'\\''`)}'`,
@@ -67,6 +72,8 @@ ${body}
   )
   return {
     npmrcTouched,
+    callLog,
+    shellInit,
     env: { ...process.env, PATH: `${shimRoot}:${process.env.PATH ?? ''}` }
   }
 }
@@ -109,11 +116,13 @@ describe.skipIf(isWin)('staged deps + node_modules (bash)', () => {
         rootFiles: ['package.json', 'package-lock.json', 'server.js'],
         tmpArchive: tgz,
         installDepsAuto: true,
-        hasLockFile: true
+        hasLockFile: true,
+        npmShellInit: shim.shellInit
       }),
       { ...shim.env, TMPDIR: work }
     )
     expectExitStatus(run, 0, 'auto happy path deps')
+    expect(readFileSync(shim.callLog, 'utf8')).toMatch(/ci|install/)
     expect(readFileSync(join(server, 'node_modules', '.marker'), 'utf8')).toBe('shim\n')
     expect(readFileSync(join(server, 'node_modules.old', 'live.txt'), 'utf8')).toContain('OLD-modules')
     expect(existsSync(join(server, DEPLOYHUB_DEPS_STAGING_DIR))).toBe(false)
@@ -141,12 +150,14 @@ describe.skipIf(isWin)('staged deps + node_modules (bash)', () => {
         rootFiles: ['package.json', 'package-lock.json', 'server.js'],
         tmpArchive: tgz,
         installDepsAuto: true,
-        hasLockFile: true
+        hasLockFile: true,
+        npmShellInit: shim.shellInit
       }),
       { ...shim.env, TMPDIR: work }
     )
     expect(run.status).not.toBe(0)
     expect(run.out).toContain('live version untouched')
+    expect(existsSync(shim.callLog)).toBe(true)
     expectSnapshotsEqual(snapshotDir(server), before, {
       scriptName: 'buildBackendInstallScript',
       injectedCommand: 'npm-fail',
@@ -254,11 +265,13 @@ describe.skipIf(isWin)('staged deps + node_modules (bash)', () => {
         rootFiles: ['package.json', 'package-lock.json', 'server.js'],
         tmpArchive: tgz,
         installDepsAuto: true,
-        hasLockFile: true
+        hasLockFile: true,
+        npmShellInit: shim.shellInit
       }),
       { ...shim.env, TMPDIR: work }
     )
     expectExitStatus(run, 0, 'auto happy path deps')
+    expect(readFileSync(shim.callLog, 'utf8')).toMatch(/ci|install/)
     expect(existsSync(shim.npmrcTouched)).toBe(true)
     rmSync(work, { recursive: true, force: true })
     void run
@@ -284,7 +297,8 @@ describe.skipIf(isWin)('staged deps + node_modules (bash)', () => {
         rootFiles: ['package.json', 'package-lock.json', 'server.js'],
         tmpArchive: tgz,
         installDepsAuto: true,
-        hasLockFile: true
+        hasLockFile: true,
+        npmShellInit: npmShim.shellInit
       }),
       env
     )
@@ -319,7 +333,8 @@ describe.skipIf(isWin)('staged deps + node_modules (bash)', () => {
         rootFiles: ['package.json', 'package-lock.json', 'server.js'],
         tmpArchive: tgz,
         installDepsAuto: true,
-        hasLockFile: true
+        hasLockFile: true,
+        npmShellInit: npmShim.shellInit
       }),
       { ...countShim.env, ...npmShim.env, TMPDIR: work }
     )
@@ -346,7 +361,8 @@ describe.skipIf(isWin)('staged deps + node_modules (bash)', () => {
           rootFiles: ['package.json', 'package-lock.json', 'server.js'],
           tmpArchive: arc,
           installDepsAuto: true,
-          hasLockFile: true
+          hasLockFile: true,
+          npmShellInit: npmOk.shellInit
         }),
         { ...process.env, TMPDIR: w2, ...env, ...npmOk.env }
       )
@@ -362,6 +378,31 @@ describe.skipIf(isWin)('staged deps + node_modules (bash)', () => {
       })
       rmSync(w2, { recursive: true, force: true })
     }
+    rmSync(work, { recursive: true, force: true })
+  })
+
+  it('without npmShellInit the npm shim is not invoked (negative control)', () => {
+    const work = mkdtempSync(join(tmpdir(), 'dh-npm-nc-'))
+    const server = join(work, 'server')
+    const stage = join(work, 'stage')
+    const shim = makeNpmShim(join(work, 'bin'), 'ok')
+    mkdirSync(server, { recursive: true })
+    seedBackend(server, 'OLD', true)
+    seedBackend(stage, 'NEW')
+    const tgz = join(work, 'b.tgz')
+    packTgz(stage, tgz, 'src', 'package.json', 'package-lock.json', 'server.js')
+    runBash(
+      buildBackendInstallScript({
+        target: server,
+        sourceFolder: 'src',
+        rootFiles: ['package.json', 'package-lock.json', 'server.js'],
+        tmpArchive: tgz,
+        installDepsAuto: true,
+        hasLockFile: true
+      }),
+      { ...shim.env, TMPDIR: work }
+    )
+    expect(existsSync(shim.callLog)).toBe(false)
     rmSync(work, { recursive: true, force: true })
   })
 

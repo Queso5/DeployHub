@@ -314,3 +314,9 @@ export function packTgzWithModes(cwd: string, archive: string, ...items: string[
 export function modeOctal(filePath: string): number {
   return statSync(filePath).mode & 0o7777
 }
+
+/** Prepended inside `bash -lc` before npm in remote install scripts (exec tests). */
+export function npmShimShellInit(shimDir: string): string {
+  const q = shimDir.replace(/'/g, `'\\''`)
+  return `export PATH='${q}':\"\\$PATH\"`
+}
