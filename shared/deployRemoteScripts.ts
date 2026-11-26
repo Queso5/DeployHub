@@ -2,10 +2,10 @@ export function quoteShellSingle(value: string): string {
   return "'" + value.replace(/'/g, "'\\''") + "'"
 }
 
-/** Single-quoted string passed to `bash -lc` (optional init runs inside the login shell). */
+/** Double-quoted `bash -lc` argument so `$PATH` in shellInit expands in the login shell. */
 function quoteBashLc(command: string, shellInit?: string): string {
   const body = shellInit?.trim() ? `${shellInit.trim()}; ${command}` : command
-  return quoteShellSingle(body)
+  return '"' + body.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"'
 }
 
 const SIGNAL_TRAPS = [

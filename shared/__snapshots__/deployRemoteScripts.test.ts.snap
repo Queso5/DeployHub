@@ -344,9 +344,9 @@ exports[`buildInstallDepsScript > uses npm ci when lockfile exists 1`] = `
 "set -e
 cd '/var/www/api'
 if command -v timeout >/dev/null 2>&1; then
-  timeout 900 bash -lc 'npm ci --omit=dev --no-audit --no-fund'
+  timeout 900 bash -lc "npm ci --omit=dev --no-audit --no-fund"
 else
-  bash -lc 'npm ci --omit=dev --no-audit --no-fund'
+  bash -lc "npm ci --omit=dev --no-audit --no-fund"
 fi"
 `;
 

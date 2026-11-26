@@ -18,7 +18,7 @@ import {
   buildFrontendInstallScript,
   buildInstallDepsScript
 } from './deployRemoteScripts'
-import { npmShimShellInit } from './deployRemoteScripts.execHelpers'
+import { expectExitStatus, npmShimShellInit } from './deployRemoteScripts.execHelpers'
 
 const isWin = process.platform === 'win32'
 
@@ -237,7 +237,7 @@ exit 0
     const init = npmShimShellInit(shimDir)
     const script = buildInstallDepsScript({ backendRoot: server, hasLockFile: true, npmShellInit: init })
     const run = runBash(script, { ...process.env, PATH: `${shimDir}:${process.env.PATH ?? ''}` })
-    expect(run.status).toBe(0)
+    expectExitStatus(run, 0, 'install deps npm ci shim')
     expect(readFileSync(log, 'utf8')).toContain('ci')
     const scriptInstall = buildInstallDepsScript({
       backendRoot: server,
@@ -246,7 +246,7 @@ exit 0
     })
     rmSync(log, { force: true })
     const run2 = runBash(scriptInstall, { ...process.env, PATH: `${shimDir}:${process.env.PATH ?? ''}` })
-    expect(run2.status).toBe(0)
+    expectExitStatus(run2, 0, 'install deps npm install shim')
     expect(readFileSync(log, 'utf8')).toContain('install')
     rmSync(work, { recursive: true, force: true })
   })

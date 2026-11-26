@@ -318,5 +318,5 @@ export function modeOctal(filePath: string): number {
 /** Prepended inside `bash -lc` before npm in remote install scripts (exec tests). */
 export function npmShimShellInit(shimDir: string): string {
   const q = shimDir.replace(/'/g, `'\\''`)
-  return `export PATH='${q}':\"\\$PATH\"`
+  return `export PATH='${q}':$PATH`
 }
