@@ -1,9 +1,11 @@
-import { createReadStream, existsSync, unlinkSync, readFileSync, statSync } from 'fs'
+import { createReadStream, existsSync, unlinkSync, statSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
 import { randomBytes } from 'crypto'
 import { Client, type ConnectConfig } from 'ssh2'
 import type { DeployConfig, BackendItem, FrontendItem } from './types'
+import type { TargetBackupContext } from './deployRunServices'
+import { buildBackupContextForBackend, buildBackupContextForFrontend } from './deployTargetBackup'
 import { runNpmBuild, runProcess } from './processRunner'
 import { stripAnsi } from './ansi'
 import { loadPrivateKeyForSsh2 } from './ppkKey'
@@ -15,10 +17,23 @@ import {
   BACKEND_RESTORE_EXIT_NO_PREVIOUS,
   buildBackendRestoreScript,
   buildCurlHttpStatusScript,
+  buildFinalizeScript,
   buildFrontendInstallScript,
   buildRestartScript,
-  quoteShellSingle
+  parseInstallPlan,
+  quoteShellSingle,
+  type RollbackPlanItem
 } from './deployRemoteScripts'
+import { effectiveBackupEnabled } from './deployBackupConfig'
+import type { DeployRunServices, RemoteBackupExec } from './deployRunServices'
+import {
+  buildLegacyRemoteDeleteScript,
+  buildLegacyRemoteProbeScript,
+  legacyWhitelistForBackend,
+  legacyWhitelistForFrontend,
+  parseLegacyRemoteProbe
+} from './legacyServerCleanup'
+import { resolveExecStreamClose } from './sshExecStream'
 import {
   buildRemoteDepProbeScript,
   depsManifestChanged,
@@ -42,8 +57,6 @@ export interface DeployConnectionSettings {
   onKnownHostsChanged?: (hosts: Record<string, string>) => void
 }
 
-type Job = { label: string; localArchive: string; script: (tmp: string) => string }
-
 type PreparedBackend = {
   backend: BackendItem
   rootFiles: string[]
@@ -52,6 +65,7 @@ type PreparedBackend = {
   target: string
   depsChangedBeforeSwap: boolean
   hasLockFile: boolean
+  installPlan: RollbackPlanItem[]
 }
 
 export class DeployEngine {
@@ -63,7 +77,8 @@ export class DeployEngine {
     private readonly settings: DeployConnectionSettings,
     private readonly passphrase: string,
     private readonly log: (line: string) => void,
-    private readonly nodeBinPath?: string | null
+    private readonly nodeBinPath?: string | null,
+    private readonly services?: DeployRunServices
   ) {}
 
   validate(): void {
@@ -177,6 +192,121 @@ export class DeployEngine {
     })
   }
 
+  createRemoteBackupExec(ssh: Client): RemoteBackupExec {
+    const init = this.cfg.shellInit?.trim() ? this.cfg.shellInit + '\n' : ''
+    const wrap = (script: string) => `bash -lc ${this.q(init + script)}`
+    return {
+      execCapture: async (script) => {
+        const { code, stdout, stderr } = await this.execRemoteWithCode(ssh, script)
+        return { code, stdout, stderr }
+      },
+      execStream: (script) =>
+        new Promise((resolve, reject) => {
+          ssh.exec(wrap(script), (err, stream) => {
+            if (err) return reject(err)
+            const stderr: string[] = []
+            stream.stderr.on('data', (d: Buffer) => {
+              stderr.push(d.toString('utf8'))
+            })
+            const close = resolveExecStreamClose(
+              stream as unknown as NodeJS.EventEmitter & {
+                exitCode?: number | null
+                signal?: string | null
+                readableEnded?: boolean
+              }
+            )
+            resolve({ stdout: stream, stderr, close })
+          })
+        })
+    }
+  }
+
+  private async runInstallScript(ssh: Client, script: string): Promise<RollbackPlanItem[]> {
+    const { code, stdout, stderr } = await this.execRemoteWithCode(ssh, script)
+    const merged = `${stdout}\n${stderr}`
+    const plan = parseInstallPlan(merged)
+    if (code !== 0) {
+      const msg = `Remote command failed (exit ${code}): ${stderr} ${stdout}`.trim()
+      if (isDependenciesLiveUntouched(msg)) {
+        throw new Error(`Dependencies install failed; live version untouched.`)
+      }
+      throw new Error(msg)
+    }
+    return plan
+  }
+
+  private async finalizeAside(ssh: Client, target: string, label: string): Promise<void> {
+    this.log(`▶ Finalize aside (${label})`)
+    await this.execRemote(ssh, buildFinalizeScript(target))
+  }
+
+  private async runPreDeployBackup(
+    ssh: Client,
+    ctx: import('./deployRunServices').TargetBackupContext
+  ): Promise<string | null> {
+    const svc = this.services
+    if (!svc?.runTargetBackup) return null
+    if (!effectiveBackupEnabled(this.cfg.backup)) {
+      this.log(
+        `⚠ ${ctx.label}: local backup disabled in deploy.config.json — the server aside is the only safety net.`
+      )
+      return null
+    }
+    let backupsRoot = svc.ensureBackupRoot ? await svc.ensureBackupRoot() : null
+    if (!backupsRoot) {
+      if (svc.onBackupFailure) {
+        const choice = await svc.onBackupFailure('No backups folder selected.', ctx.label)
+        if (choice === 'cancel') {
+          throw new Error('Deploy cancelled: no backups folder selected.')
+        }
+        return null
+      }
+      throw new Error('No backups folder selected for local backup.')
+    }
+    this.log(`▶ Local backup before upload (${ctx.label})…`)
+    const exec = this.createRemoteBackupExec(ssh)
+    const result = await svc.runTargetBackup(ssh, exec, ctx)
+    if (result.status === 'verified') {
+      this.log(`✔ Local backup ${result.backupId} (${ctx.label})`)
+      return result.backupId
+    }
+    if (result.status === 'skipped') return null
+    if (result.status === 'failed') {
+      const choice = svc.onBackupFailure
+        ? await svc.onBackupFailure(result.error, ctx.label)
+        : 'cancel'
+      if (choice === 'cancel') {
+        throw new Error('Deploy cancelled after backup failure.')
+      }
+      this.log(`⚠ Continuing without local backup (${ctx.label}): ${result.error}`)
+      return null
+    }
+    return null
+  }
+
+  private async maybeLegacyCleanup(
+    ssh: Client,
+    target: string,
+    label: string,
+    whitelist: readonly string[],
+    hadVerifiedBackup: boolean
+  ): Promise<void> {
+    const svc = this.services
+    if (!hadVerifiedBackup || !svc || svc.legacyCleanupDeclined || !svc.onLegacyCleanup) return
+    const probe = buildLegacyRemoteProbeScript(target, whitelist)
+    const { stdout } = await this.execRemoteWithCode(ssh, probe).catch(() => ({
+      code: 0,
+      stdout: '',
+      stderr: ''
+    }))
+    const items = parseLegacyRemoteProbe(stdout)
+    if (!items.length) return
+    const choice = await svc.onLegacyCleanup({ targetLabel: label, items })
+    if (choice !== 'delete') return
+    this.log(`▶ Removing legacy .old items on server (${label})…`)
+    await this.execRemote(ssh, buildLegacyRemoteDeleteScript(target, items.map((i) => i.name)))
+  }
+
   async buildFrontends(): Promise<void> {
     for (const f of this.cfg.frontends) {
       const dir = join(this.projectDir, f.local)
@@ -222,13 +352,15 @@ export class DeployEngine {
   private async rollbackBackendWithReport(
     ssh: Client,
     b: BackendItem,
-    rootFiles: readonly string[]
+    rootFiles: readonly string[],
+    plan?: readonly RollbackPlanItem[]
   ): Promise<string> {
     const target = this.resolveItemRemotePath(b)
     const script = buildBackendRestoreScript({
       target,
       sourceFolder: b.sourceFolder,
-      rootFiles
+      rootFiles,
+      plan
     })
     const { code, stderr, stdout } = await this.execRemoteWithCode(ssh, script)
     const merged = `${stderr}\n${stdout}`.trim()
@@ -237,8 +369,10 @@ export class DeployEngine {
 
     let restoreSummary: string
     if (code === BACKEND_RESTORE_EXIT_NO_PREVIOUS) {
-      restoreSummary =
-        'Health check failed and there was nothing to roll back to (no .old backups to restore).'
+      const hint = this.services?.latestLocalBackupHint?.(`backend:${b.local}`)
+      restoreSummary = hint
+        ? `Health check failed and there was no server aside to roll back from. Latest local backup: ${hint}.`
+        : 'Health check failed and there was no server aside to roll back from (no local backup hint).'
     } else if (code !== 0) {
       restoreSummary = `Rollback script failed (exit ${code}).`
     } else if (restored.length) {
@@ -264,7 +398,8 @@ export class DeployEngine {
     ssh: Client,
     b: BackendItem,
     rootFiles: readonly string[],
-    beforeList: Pm2ProcessInfo[]
+    beforeList: Pm2ProcessInfo[],
+    installPlan: readonly RollbackPlanItem[]
   ): Promise<void> {
     const health = b.health
     if (health?.enabled === false) return
@@ -278,7 +413,7 @@ export class DeployEngine {
     const pm2Check = evaluatePm2Health(b.pm2, beforeList, afterList, now)
     if (!pm2Check.ok) {
       await this.logPm2Tail(ssh, b.pm2)
-      const rollbackReport = await this.rollbackBackendWithReport(ssh, b, rootFiles)
+      const rollbackReport = await this.rollbackBackendWithReport(ssh, b, rootFiles, installPlan)
       throw new Error(`Health check failed for ${b.pm2}: ${pm2Check.message} ${rollbackReport}`)
     }
 
@@ -294,7 +429,7 @@ export class DeployEngine {
     }
 
     await this.logPm2Tail(ssh, b.pm2)
-    const rollbackReport = await this.rollbackBackendWithReport(ssh, b, rootFiles)
+    const rollbackReport = await this.rollbackBackendWithReport(ssh, b, rootFiles, installPlan)
     throw new Error(
       `Health check failed for ${b.pm2}: HTTP ${httpUrl} returned ${code || 'error'}, expected ${expect}. ${rollbackReport}`
     )
@@ -342,18 +477,18 @@ export class DeployEngine {
 
   async uploadAndRestart(): Promise<void> {
     try {
-      const jobs: Job[] = []
+      const frontendJobs: { f: FrontendItem; label: string; localArchive: string; target: string }[] = []
       const backendPlans: PreparedBackend[] = []
 
       for (const f of this.cfg.frontends) {
         this.log(`▶ Packing ${f.local}/${f.distFolder}`)
         const archive = await this.packAsync(join(this.projectDir, f.local), f.distFolder)
         const target = this.resolveItemRemotePath(f)
-        jobs.push({
+        frontendJobs.push({
+          f,
           label: `frontend ${f.local} → ${target}/${f.distFolder}`,
           localArchive: archive,
-          script: (tmp) =>
-            buildFrontendInstallScript({ target, folderName: f.distFolder, tmpArchive: tmp })
+          target
         })
       }
 
@@ -381,7 +516,8 @@ export class DeployEngine {
           label: `backend ${b.local} → ${target}`,
           target,
           hasLockFile: localHashes.hasLockFile,
-          depsChangedBeforeSwap: false
+          depsChangedBeforeSwap: false,
+          installPlan: []
         })
       }
 
@@ -394,8 +530,30 @@ export class DeployEngine {
         ssh.on('ready', async () => {
           try {
             this.log('Connected.')
+            const verifiedBackupByTarget = new Map<string, string>()
+            let anyVerifiedBackup = false
 
-            for (const job of jobs) {
+            const rememberBackup = (ctx: TargetBackupContext, backupId: string | null) => {
+              if (backupId) {
+                verifiedBackupByTarget.set(ctx.targetId, backupId)
+                anyVerifiedBackup = true
+              }
+            }
+
+            for (const job of frontendJobs) {
+              const ctx = buildBackupContextForFrontend(job.f)
+              const backupId = await this.runPreDeployBackup(ssh, ctx)
+              rememberBackup(ctx, backupId)
+              if (backupId) {
+                await this.maybeLegacyCleanup(
+                  ssh,
+                  job.target,
+                  ctx.label,
+                  legacyWhitelistForFrontend(job.f.distFolder),
+                  true
+                )
+              }
+
               const remoteTmp = `/tmp/deployhub_${randomBytes(16).toString('hex')}.tgz`
               const kb = Math.floor(statSync(job.localArchive).size / 1024)
               this.log(`↑ Uploading ${job.label} (${kb} KB)`)
@@ -407,15 +565,36 @@ export class DeployEngine {
               }
               this.log(`⚙ Installing ${job.label}`)
               try {
-                await this.execRemote(ssh, job.script(remoteTmp))
+                await this.runInstallScript(
+                  ssh,
+                  buildFrontendInstallScript({
+                    target: job.target,
+                    folderName: job.f.distFolder,
+                    tmpArchive: remoteTmp
+                  })
+                )
               } catch (installErr) {
                 await this.removeRemoteFile(ssh, remoteTmp).catch(() => {})
                 throw installErr
               }
+              await this.finalizeAside(ssh, job.target, ctx.label)
             }
 
             for (const plan of backendPlans) {
               const b = plan.backend
+              const ctx = buildBackupContextForBackend(b, plan.rootFiles)
+              const backupId = await this.runPreDeployBackup(ssh, ctx)
+              rememberBackup(ctx, backupId)
+              if (backupId) {
+                await this.maybeLegacyCleanup(
+                  ssh,
+                  plan.target,
+                  ctx.label,
+                  legacyWhitelistForBackend(b.sourceFolder, plan.rootFiles),
+                  true
+                )
+              }
+
               plan.depsChangedBeforeSwap = await this.measureBackendDepsChanged(ssh, b)
               await this.enforceInstallDepsBeforeSwap(ssh, b, plan.depsChangedBeforeSwap)
               this.logInstallDepsWarn(b, plan.depsChangedBeforeSwap)
@@ -445,14 +624,12 @@ export class DeployEngine {
                 depsUnchanged: !plan.depsChangedBeforeSwap
               })
               try {
-                await this.execRemote(ssh, installScript)
+                plan.installPlan = await this.runInstallScript(ssh, installScript)
               } catch (installErr) {
                 await this.removeRemoteFile(ssh, remoteTmp).catch(() => {})
                 const msg = (installErr as Error).message
-                if (isDependenciesLiveUntouched(msg)) {
-                  throw new Error(
-                    `Dependencies install failed for '${b.local}': live version untouched.`
-                  )
+                if (isDependenciesLiveUntouched(msg) || msg.includes('live version untouched')) {
+                  throw new Error(`Dependencies install failed for '${b.local}': live version untouched.`)
                 }
                 throw installErr
               }
@@ -475,7 +652,14 @@ export class DeployEngine {
                 const clean = stripAnsi(line).replace(/\r$/, '')
                 if (clean.trim().length > 0) this.log(clean)
               }
-              await this.verifyBackendHealth(ssh, b, rootFiles, beforeList)
+              await this.verifyBackendHealth(ssh, b, rootFiles, beforeList, plan.installPlan)
+              await this.finalizeAside(ssh, backendDir, plan.label)
+            }
+
+            if (anyVerifiedBackup && this.services?.pruneTargetBackups) {
+              for (const [targetId, keepId] of verifiedBackupByTarget) {
+                await this.services.pruneTargetBackups(targetId, keepId)
+              }
             }
 
             ssh.end()

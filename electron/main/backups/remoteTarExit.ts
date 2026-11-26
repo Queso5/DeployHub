@@ -48,28 +48,4 @@ export function applyRemoteTarExitPolicy(input: RemoteTarExitPolicyInput): void 
  * Resolve ssh2 exec stream completion: exit may arrive on `close` before or after stdout ends.
  * Call after the local write/hash pipeline has finished.
  */
-export function resolveExecStreamClose(
-  stream: NodeJS.EventEmitter & { exitCode?: number | null; signal?: string | null }
-): Promise<RemoteStreamClose> {
-  return new Promise((resolve) => {
-    let exitCode: number | null = stream.exitCode ?? null
-    let signal: string | null = stream.signal ?? null
-    let settled = false
-    const finish = () => {
-      if (settled) return
-      settled = true
-      resolve({ exitCode, signal })
-    }
-    stream.on('exit', (code: number | null, sig?: string) => {
-      exitCode = code
-      signal = sig ?? null
-    })
-    stream.on('close', (code?: number) => {
-      if (code !== undefined && exitCode === null) exitCode = code
-      finish()
-    })
-    if ((stream as { readableEnded?: boolean }).readableEnded) {
-      queueMicrotask(finish)
-    }
-  })
-}
+export { resolveExecStreamClose } from '@shared/sshExecStream'

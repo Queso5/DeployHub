@@ -1,4 +1,5 @@
 import { parseInstallDepsMode } from './backendDeps'
+import { parseDeployBackupConfig, type DeployBackupConfig } from './deployBackupConfig'
 
 function parseInstallDepsFromConfig(raw: unknown, label: string) {
   return parseInstallDepsMode(raw, label)
@@ -46,6 +47,7 @@ export interface DeployConfig {
   shellInit?: string
   frontends: FrontendItem[]
   backends: BackendItem[]
+  backup?: DeployBackupConfig
 }
 
 export type SshKeyAlgorithm = 'ed25519' | 'rsa4096'
@@ -88,6 +90,8 @@ export interface AppSettings {
   backupRoot?: string | null
   /** Local versions to keep per project+target (1–20, default 3). */
   backupKeep?: number
+  /** Projects where the user chose Keep on legacy *.old server cleanup. */
+  legacyOldCleanupDeclinedProjectIds?: string[]
 }
 
 function stripJsonComments(text: string): string {
@@ -110,6 +114,7 @@ export function parseDeployConfigJson(text: string): DeployConfig {
       build: f.build ?? 'npm run build',
       distFolder: f.distFolder ?? 'dist'
     })),
+    backup: raw.backup !== undefined ? parseDeployBackupConfig(raw.backup) : undefined,
     backends: (raw.backends ?? []).map((b) => ({
       local: b.local ?? '',
       remotePath: b.remotePath?.trim() ?? '',

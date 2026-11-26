@@ -60,12 +60,12 @@ describe('DeployEngine.rollbackBackendWithReport', () => {
     execSpy.mockRestore()
   })
 
-  it('notes legacy restore without node_modules in stderr', async () => {
+  it('rollback script uses aside plan when provided', async () => {
     const engine = minimalEngine()
     const execSpy = vi.spyOn(engine as never as { execRemoteWithCode: () => Promise<unknown> }, 'execRemoteWithCode')
       .mockResolvedValueOnce({
         code: 0,
-        stderr: 'NOTE: no .deployhub-last-swap; restoring code items only (node_modules not restored)\nRESTORED:src\n',
+        stderr: 'RESTORED:src\n',
         stdout: ''
       })
       .mockResolvedValueOnce({ code: 0, stderr: '', stdout: '' })
@@ -75,7 +75,8 @@ describe('DeployEngine.rollbackBackendWithReport', () => {
         rollbackBackendWithReport: (
           ssh: Client,
           b: BackendItem,
-          rootFiles: readonly string[]
+          rootFiles: readonly string[],
+          plan?: readonly { item: string; had: 0 | 1; kind: 'dir' | 'file' }[]
         ) => Promise<string>
       }
     ).rollbackBackendWithReport(
@@ -86,12 +87,13 @@ describe('DeployEngine.rollbackBackendWithReport', () => {
         pm2: 'api',
         sourceFolder: 'src'
       },
-      ['package.json']
+      ['package.json'],
+      [{ item: 'src', had: 1, kind: 'dir' }]
     )
 
     expect(report).toContain('src')
     const firstCall = execSpy.mock.calls[0] as unknown as [unknown, string] | undefined
-    expect(firstCall?.[1] ?? '').toContain('.deployhub-prev')
+    expect(firstCall?.[1] ?? '').toContain('PLAN_ITEMS')
     execSpy.mockRestore()
   })
 
@@ -124,7 +126,7 @@ describe('DeployEngine.rollbackBackendWithReport', () => {
       ['package.json']
     )
 
-    expect(report).toContain('nothing to roll back')
+    expect(report).toContain('no server aside to roll back')
     vi.restoreAllMocks()
   })
 })

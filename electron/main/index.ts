@@ -47,6 +47,8 @@ import {
   registerBackupIpcHandlers,
   resolveProjectAndTargetSlugs
 } from './backups/registerIpc'
+import { buildDeployRunServices } from './buildDeployRunServices'
+import { effectiveBackupEnabled } from '@shared/deployBackupConfig'
 
 let mainWindow: BrowserWindow | null = null
 let logAbort: AbortController | null = null
@@ -478,13 +480,15 @@ ipcMain.handle(
         }
       }
 
+      const deployServices = buildDeployRunServices(() => mainWindow, fullProject, args.config, sendLog)
       const engine = new DeployEngine(
         fullProject.projectPath,
         args.config,
         conn,
         pass,
         sendLog,
-        nodeBin
+        nodeBin,
+        deployServices
       )
 
       stage = 'Config validation'
@@ -493,7 +497,7 @@ ipcMain.handle(
       stage = 'Build'
       await engine.buildFrontends()
 
-      stage = 'Upload & restart'
+      stage = effectiveBackupEnabled(args.config.backup) ? 'Local backup & upload' : 'Upload & restart'
       await engine.uploadAndRestart()
       sendLog('=== Deploy finished ✔ ===')
       recordHistory('success')

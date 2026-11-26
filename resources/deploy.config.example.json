@@ -4,6 +4,9 @@
   "host": "YOUR.DROPLET.IP",
   "port": 22,
 
+  // Optional: download current server files locally before upload (default enabled, keep 3 versions).
+  // "backup": { "enabled": true, "keep": 3 },
+
   // Only needed if 'pm2' is not found over SSH (e.g. installed through nvm):
   // "shellInit": "source ~/.nvm/nvm.sh",
 

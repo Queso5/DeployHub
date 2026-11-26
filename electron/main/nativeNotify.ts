@@ -6,6 +6,7 @@ export type DeployStageLabel =
   | 'Git sync'
   | 'Config validation'
   | 'Build'
+  | 'Local backup & upload'
   | 'Upload & restart'
   | 'Health check'
   | 'Dependencies'

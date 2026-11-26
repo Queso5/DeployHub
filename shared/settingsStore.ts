@@ -25,7 +25,8 @@ export function loadSettingsFromDisk(): AppSettings {
         protectedPassphrase: raw.protectedPassphrase,
         lastProject: raw.lastProject,
         backupRoot: raw.backupRoot ?? null,
-        backupKeep: raw.backupKeep
+        backupKeep: raw.backupKeep,
+        legacyOldCleanupDeclinedProjectIds: raw.legacyOldCleanupDeclinedProjectIds ?? []
       }
       const migrated = migrateLegacyIfNeeded(settings)
       if (migrated) saveSettingsToDisk(settings)
