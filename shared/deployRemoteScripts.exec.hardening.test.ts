@@ -11,15 +11,16 @@ import {
   DEPLOYHUB_SWAP_MARKER
 } from './deployRemoteScripts'
 import {
-  listDeployhubTempNames,
+  assertExecCleanup,
+  expectExitStatus,
+  expectSnapshotsEqual,
   makeCrossDeviceMvShim,
   makeFailingShim,
   makeSignalMvShim,
   modeOctal,
   packTgzWithModes,
   readShimCallCount,
-  snapshotDir,
-  snapshotsEqual
+  snapshotDir
 } from './deployRemoteScripts.execHelpers'
 
 const isWin = process.platform === 'win32'
@@ -78,14 +79,7 @@ function installScript(depsUnchanged = true) {
   })
 }
 
-function assertCleanup(server: string, archive: string, snapBefore: ReturnType<typeof snapshotDir>) {
-  expect(existsSync(archive)).toBe(false)
-  const temps = listDeployhubTempNames(server)
-  expect(temps.every((t) => t.startsWith('.deployhub-prev-')) || temps.length === 0).toBe(true)
-  expect(snapshotsEqual(snapshotDir(server), snapBefore)).toBe(true)
-}
-
-describe.skipIf(isWin)('rollback hardening (intended to fail before script fixes)', () => {
+describe.skipIf(isWin)('rollback hardening', () => {
   const fixtures: Fixture[] = ['A', 'B', 'C']
 
   for (const fx of fixtures) {
@@ -120,7 +114,16 @@ describe.skipIf(isWin)('rollback hardening (intended to fail before script fixes
         s = s.replace(/\$SERVER/g, srv).replace(/\$ARCHIVE/g, arc)
         const run = runBash(s, { ...env, TMPDIR: w2 })
         expect(run.status).not.toBe(0)
-        assertCleanup(srv, arc, snap)
+        assertExecCleanup(srv, arc, snap, {
+          scriptName: 'buildBackendInstallScript',
+          fixture: fx,
+          injectedCommand: 'mv',
+          n,
+          k: K,
+          exitCode: run.status,
+          runOutput: run.out,
+          serverDir: srv
+        })
         rmSync(w2, { recursive: true, force: true })
       }
       rmSync(work, { recursive: true, force: true })
@@ -143,7 +146,15 @@ describe.skipIf(isWin)('rollback hardening (intended to fail before script fixes
       s = s.replace(/\$SERVER/g, server).replace(/\$ARCHIVE/g, arc)
       const run = runBash(s, { ...env, TMPDIR: work })
       expect(run.status).not.toBe(0)
-      assertCleanup(server, arc, snap)
+      assertExecCleanup(server, arc, snap, {
+        scriptName: 'buildBackendInstallScript',
+        fixture: 'B',
+        injectedCommand: bin,
+        n: 1,
+        exitCode: run.status,
+        runOutput: run.out,
+        serverDir: server
+      })
     }
     rmSync(work, { recursive: true, force: true })
   })
@@ -180,11 +191,15 @@ describe.skipIf(isWin)('rollback hardening (intended to fail before script fixes
       ['-u', 'nobody', '-g', 'nogroup', '--', 'bash', '-c', s],
       { env: { ...process.env, TMPDIR: work }, encoding: 'utf8' }
     )
-    if (run.status === 127 || run.stderr?.includes('runuser')) {
+    if (run.status === 127 || String(run.stderr ?? '').includes('runuser')) {
       const fallback = runBash(s, { ...process.env, TMPDIR: work })
-      expect(fallback.status).toBe(0)
+      expectExitStatus(fallback, 0, 'file modes (fallback bash)')
     } else {
-      expect(run.status).toBe(0)
+      expectExitStatus(
+        { status: run.status, out: (run.stdout ?? '') + (run.stderr ?? '') },
+        0,
+        'file modes (runuser)'
+      )
     }
     expect(modeOctal(join(server, 'package.json'))).toBe(0o644)
     expect(modeOctal(join(server, 'src'))).toBe(0o755)
@@ -211,7 +226,7 @@ describe.skipIf(isWin)('rollback hardening (intended to fail before script fixes
       depsUnchanged: true
     })
     const run = runBash(s, { ...cdShim.env, TMPDIR: '/tmp' })
-    expect(run.status).toBe(0)
+    expectExitStatus(run, 0, 'cross-device happy path')
     expect(run.out).not.toContain('cross-device move')
     rmSync(work, { recursive: true, force: true })
   })
@@ -284,8 +299,17 @@ describe.skipIf(isWin)('rollback hardening (intended to fail before script fixes
     const sig = makeSignalMvShim(join(work, 'sig'), at)
     let s = installScript()
     s = s.replace(/\$SERVER/g, server).replace(/\$ARCHIVE/g, arc)
-    runBash(s, { ...sig.env, TMPDIR: work })
-    expect(snapshotsEqual(snapshotDir(server), before)).toBe(true)
+    const sigRun = runBash(s, { ...sig.env, TMPDIR: work })
+    expectSnapshotsEqual(snapshotDir(server), before, {
+      scriptName: 'buildBackendInstallScript',
+      fixture: 'C',
+      injectedCommand: 'mv+SIGTERM',
+      n: at,
+      k: K,
+      exitCode: sigRun.status,
+      runOutput: sigRun.out,
+      serverDir: server
+    })
     rmSync(work, { recursive: true, force: true })
   })
 
@@ -312,7 +336,7 @@ describe.skipIf(isWin)('rollback hardening (intended to fail before script fixes
     packTgzWithModes(stage, arc, 'dist')
     const s = buildFrontendInstallScript({ target: server, folderName: 'dist', tmpArchive: arc })
     const run = runBash(s, { TMPDIR: work, ...process.env })
-    expect(run.status).toBe(0)
+    expectExitStatus(run, 0, 'frontend happy path')
     expect(readFileSync(join(server, 'dist', 'index.html'), 'utf8')).toBe('NEW\n')
     expect(readFileSync(join(server, 'dist.old', 'index.html'), 'utf8')).toBe('LIVE\n')
     const { env } = makeFailingShim(join(work, 'fshim'), 'mv', 5)
@@ -331,7 +355,15 @@ describe.skipIf(isWin)('rollback hardening (intended to fail before script fixes
       { ...env, TMPDIR: w2 }
     )
     expect(failRun.status).not.toBe(0)
-    expect(snapshotsEqual(snapshotDir(srv), snap)).toBe(true)
+    expectSnapshotsEqual(snapshotDir(srv), snap, {
+      scriptName: 'buildFrontendInstallScript',
+      fixture: 'with-dist',
+      injectedCommand: 'mv',
+      n: 5,
+      exitCode: failRun.status,
+      runOutput: failRun.out,
+      serverDir: srv
+    })
     rmSync(work, { recursive: true, force: true })
     rmSync(w2, { recursive: true, force: true })
     void before

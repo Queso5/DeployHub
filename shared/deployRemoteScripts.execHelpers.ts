@@ -85,6 +85,125 @@ export function snapshotsEqual(a: DirEntrySnap[], b: DirEntrySnap[]): boolean {
   return JSON.stringify(a) === JSON.stringify(b)
 }
 
+export type ExecDiagCtx = {
+  scriptName?: string
+  fixture?: string
+  injectedCommand?: string
+  n?: number
+  k?: number
+  exitCode?: number | null
+  runOutput?: string
+  serverDir?: string
+  note?: string
+}
+
+function formatSnapshotDiff(expected: DirEntrySnap[], actual: DirEntrySnap[]): string {
+  const em = new Map(expected.map((e) => [e.path, e]))
+  const am = new Map(actual.map((e) => [e.path, e]))
+  const lines: string[] = []
+  for (const [path, exp] of em) {
+    const act = am.get(path)
+    if (!act) {
+      lines.push(`  removed: ${path} (${exp.type}${exp.sha256 ? ` sha=${exp.sha256.slice(0, 12)}` : ''})`)
+      continue
+    }
+    if (exp.type !== act.type || exp.sha256 !== act.sha256) {
+      lines.push(
+        `  changed: ${path} expected=${exp.type}/${exp.sha256?.slice(0, 12) ?? 'null'} actual=${act.type}/${act.sha256?.slice(0, 12) ?? 'null'}`
+      )
+    }
+    am.delete(path)
+  }
+  for (const [path, act] of am) {
+    lines.push(`  added: ${path} (${act.type}${act.sha256 ? ` sha=${act.sha256.slice(0, 12)}` : ''})`)
+  }
+  return lines.length ? lines.join('\n') : '(no path-level diff; compare full JSON)'
+}
+
+export function lsLaR(dir: string): string {
+  if (!existsSync(dir)) return `(missing: ${dir})`
+  const q = dir.replace(/'/g, `'\\''`)
+  const r = spawnSync('bash', ['-c', `ls -laR '${q}' 2>&1 || true`], { encoding: 'utf8' })
+  return r.stdout + r.stderr
+}
+
+export function expectSnapshotsEqual(
+  actual: DirEntrySnap[],
+  expected: DirEntrySnap[],
+  ctx: ExecDiagCtx
+): void {
+  if (snapshotsEqual(actual, expected)) return
+  const diff = formatSnapshotDiff(expected, actual)
+  const parts = [
+    'Snapshot mismatch',
+    ctx.scriptName ? `  script: ${ctx.scriptName}` : '',
+    ctx.fixture ? `  fixture: ${ctx.fixture}` : '',
+    ctx.injectedCommand ? `  injected: ${ctx.injectedCommand}` : '',
+    ctx.n !== undefined ? `  N: ${ctx.n}` : '',
+    ctx.k !== undefined ? `  K: ${ctx.k}` : '',
+    ctx.exitCode !== undefined ? `  exit: ${ctx.exitCode}` : '',
+    ctx.note ? `  note: ${ctx.note}` : '',
+    'Path diff (expected → actual):',
+    diff
+  ]
+  if (ctx.runOutput?.trim()) {
+    parts.push('--- run output ---', ctx.runOutput.trim())
+  }
+  if (ctx.serverDir) {
+    parts.push('--- ls -laR server ---', lsLaR(ctx.serverDir))
+  }
+  throw new Error(parts.filter(Boolean).join('\n'))
+}
+
+export function expectExitStatus(
+  run: { status: number | null; out: string },
+  expected: number,
+  label: string
+): void {
+  if (run.status === expected) return
+  throw new Error(
+    `${label}: expected exit ${expected}, got ${run.status ?? 'null'}\n--- stderr/stdout ---\n${run.out}`
+  )
+}
+
+export function assertExecCleanup(
+  server: string,
+  archive: string,
+  snapBefore: DirEntrySnap[],
+  ctx: ExecDiagCtx
+): void {
+  const problems: string[] = []
+  if (existsSync(archive)) {
+    problems.push(`archive still exists: ${archive}`)
+  }
+  const temps = listDeployhubTempNames(server)
+  const badTemps = temps.filter((t) => !t.startsWith('.deployhub-prev-'))
+  if (badTemps.length) {
+    problems.push(`leftover .deployhub-* (non-prev): ${badTemps.join(', ')}`)
+  }
+  if (temps.length && badTemps.length === 0 && temps.some((t) => t.startsWith('.deployhub-prev-'))) {
+    ctx.note = (ctx.note ? `${ctx.note}; ` : '') + `kept prev backup dirs: ${temps.join(', ')}`
+  }
+  const after = snapshotDir(server)
+  if (!snapshotsEqual(after, snapBefore)) {
+    expectSnapshotsEqual(after, snapBefore, { ...ctx, serverDir: server })
+    return
+  }
+  if (problems.length) {
+    throw new Error(
+      [
+        'assertExecCleanup failed',
+        ...problems.map((p) => `  ${p}`),
+        `  all .deployhub-* under server: ${temps.length ? temps.join(', ') : '(none)'}`,
+        ctx.runOutput ? `--- run output ---\n${ctx.runOutput}` : '',
+        `--- ls -laR ---\n${lsLaR(server)}`
+      ]
+        .filter(Boolean)
+        .join('\n')
+    )
+  }
+}
+
 export function makeCrossDeviceMvShim(
   shimRoot: string,
   failAtCall: number | null

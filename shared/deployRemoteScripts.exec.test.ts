@@ -170,6 +170,7 @@ describe.skipIf(isWin)('deployRemoteScripts exec (bash)', () => {
   it('backend partial restore reports skipped items', () => {
     const work = mkdtempSync(join(tmpdir(), 'deployhub-exec-partial-'))
     const server = join(work, 'server')
+    mkdirSync(join(server, 'src'), { recursive: true })
     mkdirSync(join(server, 'src.old'), { recursive: true })
     writeFileSync(join(server, 'src.old', 'index.js'), 'rollback-src\n')
     writeFileSync(join(server, 'src', 'index.js'), 'broken\n')

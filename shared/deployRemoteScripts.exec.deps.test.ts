@@ -10,7 +10,12 @@ import {
   DEPLOYHUB_DEPS_STAGING_DIR,
   DEPLOYHUB_SWAP_MARKER
 } from './deployRemoteScripts'
-import { makeFailingShim, snapshotDir, snapshotsEqual } from './deployRemoteScripts.execHelpers'
+import {
+  expectExitStatus,
+  expectSnapshotsEqual,
+  makeFailingShim,
+  snapshotDir
+} from './deployRemoteScripts.execHelpers'
 
 const isWin = process.platform === 'win32'
 
@@ -108,7 +113,7 @@ describe.skipIf(isWin)('staged deps + node_modules (bash)', () => {
       }),
       { ...shim.env, TMPDIR: work }
     )
-    expect(run.status).toBe(0)
+    expectExitStatus(run, 0, 'auto happy path deps')
     expect(readFileSync(join(server, 'node_modules', '.marker'), 'utf8')).toBe('shim\n')
     expect(readFileSync(join(server, 'node_modules.old', 'live.txt'), 'utf8')).toContain('OLD-modules')
     expect(existsSync(join(server, DEPLOYHUB_DEPS_STAGING_DIR))).toBe(false)
@@ -142,7 +147,13 @@ describe.skipIf(isWin)('staged deps + node_modules (bash)', () => {
     )
     expect(run.status).not.toBe(0)
     expect(run.out).toContain('live version untouched')
-    expect(snapshotsEqual(snapshotDir(server), before)).toBe(true)
+    expectSnapshotsEqual(snapshotDir(server), before, {
+      scriptName: 'buildBackendInstallScript',
+      injectedCommand: 'npm-fail',
+      exitCode: run.status,
+      runOutput: run.out,
+      serverDir: server
+    })
     expect(existsSync(join(server, DEPLOYHUB_DEPS_STAGING_DIR))).toBe(false)
     rmSync(work, { recursive: true, force: true })
   })
@@ -169,7 +180,7 @@ describe.skipIf(isWin)('staged deps + node_modules (bash)', () => {
       }),
       { TMPDIR: work, ...process.env }
     )
-    expect(run.status).toBe(0)
+    expectExitStatus(run, 0, 'auto happy path deps')
     expect(existsSync(join(server, 'node_modules.old'))).toBe(false)
     const marker = readFileSync(join(server, DEPLOYHUB_SWAP_MARKER), 'utf8')
     expect(marker).not.toContain('node_modules')
@@ -197,7 +208,7 @@ describe.skipIf(isWin)('staged deps + node_modules (bash)', () => {
       }),
       { TMPDIR: work, ...process.env }
     )
-    expect(run.status).toBe(0)
+    expectExitStatus(run, 0, 'auto happy path deps')
     expect(run.out).toContain('RESTORED:node_modules')
     expect(readFileSync(join(server, 'node_modules', 'x'), 'utf8')).toBe('old-deps\n')
     rmSync(work, { recursive: true, force: true })
@@ -219,7 +230,7 @@ describe.skipIf(isWin)('staged deps + node_modules (bash)', () => {
       }),
       { TMPDIR: work, ...process.env }
     )
-    expect(run.status).toBe(0)
+    expectExitStatus(run, 0, 'auto happy path deps')
     expect(run.out).toContain('node_modules not restored')
     rmSync(work, { recursive: true, force: true })
   })
@@ -247,7 +258,7 @@ describe.skipIf(isWin)('staged deps + node_modules (bash)', () => {
       }),
       { ...shim.env, TMPDIR: work }
     )
-    expect(run.status).toBe(0)
+    expectExitStatus(run, 0, 'auto happy path deps')
     expect(existsSync(shim.npmrcTouched)).toBe(true)
     rmSync(work, { recursive: true, force: true })
     void run
@@ -279,7 +290,13 @@ describe.skipIf(isWin)('staged deps + node_modules (bash)', () => {
     )
     expect(run.status).not.toBe(0)
     expect(run.out).toMatch(/insufficient disk space|live version untouched/i)
-    expect(snapshotsEqual(snapshotDir(server), before)).toBe(true)
+    expectSnapshotsEqual(snapshotDir(server), before, {
+      scriptName: 'buildBackendInstallScript',
+      injectedCommand: 'npm-fail',
+      exitCode: run.status,
+      runOutput: run.out,
+      serverDir: server
+    })
     expect(existsSync(npmShim.npmrcTouched)).toBe(false)
     rmSync(work, { recursive: true, force: true })
   })
@@ -334,7 +351,15 @@ describe.skipIf(isWin)('staged deps + node_modules (bash)', () => {
         { ...process.env, TMPDIR: w2, ...env, ...npmOk.env }
       )
       expect(run.status).not.toBe(0)
-      expect(snapshotsEqual(snapshotDir(srv), snap)).toBe(true)
+      expectSnapshotsEqual(snapshotDir(srv), snap, {
+        scriptName: 'buildBackendInstallScript-auto',
+        injectedCommand: 'mv',
+        n,
+        k: K,
+        exitCode: run.status,
+        runOutput: run.out,
+        serverDir: srv
+      })
       rmSync(w2, { recursive: true, force: true })
     }
     rmSync(work, { recursive: true, force: true })

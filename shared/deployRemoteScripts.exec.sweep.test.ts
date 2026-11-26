@@ -8,10 +8,12 @@ import {
   DEPLOYHUB_SWAP_MARKER
 } from './deployRemoteScripts'
 import {
+  assertExecCleanup,
+  expectExitStatus,
+  expectSnapshotsEqual,
   makeFailingShim,
   readShimCallCount,
-  snapshotDir,
-  snapshotsEqual
+  snapshotDir
 } from './deployRemoteScripts.execHelpers'
 
 const isWin = process.platform === 'win32'
@@ -55,7 +57,7 @@ describe.skipIf(isWin)('mv/tar failure sweep', () => {
       depsUnchanged: true
     })
     const run = runBash(script, envBase)
-    expect(run.status).toBe(0)
+    expectExitStatus(run, 0, 'backend happy path sweep')
     expect(run.out).not.toContain('rolling back partial swap')
     rmSync(work, { recursive: true, force: true })
   })
@@ -110,9 +112,16 @@ describe.skipIf(isWin)('mv/tar failure sweep', () => {
       )
       expect(run.status).not.toBe(0)
       expect(run.out).toMatch(/failure|rolling back|archive is missing/i)
-      expect(snapshotsEqual(snapshotDir(srv, { ignore: ['.deployhub-deps-staging'] }), snap)).toBe(
-        true
-      )
+      assertExecCleanup(srv, arc, snap, {
+        scriptName: 'buildBackendInstallScript',
+        fixture: 'sweep-be',
+        injectedCommand: 'mv',
+        n,
+        k: K,
+        exitCode: run.status,
+        runOutput: run.out,
+        serverDir: srv
+      })
       rmSync(w2, { recursive: true, force: true })
     }
     rmSync(work, { recursive: true, force: true })
@@ -154,7 +163,16 @@ describe.skipIf(isWin)('mv/tar failure sweep', () => {
         { ...process.env, TMPDIR: w2, ...env }
       )
       expect(run.status).not.toBe(0)
-      expect(snapshotsEqual(snapshotDir(srv), snap)).toBe(true)
+      expectSnapshotsEqual(snapshotDir(srv), snap, {
+        scriptName: 'buildFrontendInstallScript',
+        fixture: 'sweep-fe',
+        injectedCommand: 'mv',
+        n,
+        k: K,
+        exitCode: run.status,
+        runOutput: run.out,
+        serverDir: srv
+      })
       rmSync(w2, { recursive: true, force: true })
     }
     rmSync(work, { recursive: true, force: true })
@@ -178,7 +196,14 @@ describe.skipIf(isWin)('mv/tar failure sweep', () => {
       { ...process.env, TMPDIR: work, ...env }
     )
     expect(run.status).not.toBe(0)
-    expect(snapshotsEqual(snapshotDir(server), before)).toBe(true)
+    expectSnapshotsEqual(snapshotDir(server), before, {
+      scriptName: 'buildBackendInstallScript',
+      injectedCommand: 'tar',
+      n: 1,
+      exitCode: run.status,
+      runOutput: run.out,
+      serverDir: server
+    })
     rmSync(work, { recursive: true, force: true })
   })
 })
