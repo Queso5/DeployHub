@@ -1,5 +1,5 @@
 import { spawnSync } from 'child_process'
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { chmodSync, chownSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { describe, expect, it } from 'vitest'
@@ -17,6 +17,7 @@ import {
   makeCrossDeviceMvShim,
   makeFailingShim,
   makeSignalMvShim,
+  mergeShimPathEnv,
   modeOctal,
   packTgzWithModes,
   readShimCallCount,
@@ -171,6 +172,12 @@ describe.skipIf(isWin)('rollback hardening', () => {
     expect(script).toContain('tar -xzpf')
 
     const work = mkdtempSync(join(tmpdir(), 'dh-h-mode-'))
+    chmodSync(work, 0o755)
+    try {
+      chownSync(work, 65534, 65534)
+    } catch {
+      /* skip chown if unsupported */
+    }
     const server = join(work, 'server')
     const stage = join(work, 'stage')
     mkdirSync(server, { recursive: true })
@@ -186,21 +193,22 @@ describe.skipIf(isWin)('rollback hardening', () => {
       tmpArchive: arc,
       depsUnchanged: true
     })
+    chmodSync(server, 0o755)
+    try {
+      chownSync(server, 65534, 65534)
+    } catch {
+      /* skip */
+    }
     const run = spawnSync(
       'runuser',
       ['-u', 'nobody', '-g', 'nogroup', '--', 'bash', '-c', s],
       { env: { ...process.env, TMPDIR: work }, encoding: 'utf8' }
     )
-    if (run.status === 127 || String(run.stderr ?? '').includes('runuser')) {
-      const fallback = runBash(s, { ...process.env, TMPDIR: work })
-      expectExitStatus(fallback, 0, 'file modes (fallback bash)')
-    } else {
-      expectExitStatus(
-        { status: run.status, out: (run.stdout ?? '') + (run.stderr ?? '') },
-        0,
-        'file modes (runuser)'
-      )
-    }
+    expectExitStatus(
+      { status: run.status, out: (run.stdout ?? '') + (run.stderr ?? '') },
+      0,
+      'file modes (runuser)'
+    )
     expect(modeOctal(join(server, 'package.json'))).toBe(0o644)
     expect(modeOctal(join(server, 'src'))).toBe(0o755)
     expect(modeOctal(join(server, 'src', 'index.js'))).toBe(0o644)
@@ -290,11 +298,15 @@ describe.skipIf(isWin)('rollback hardening', () => {
     seedBackend(stage, 'NEW')
     const arc = join(work, 'b.tgz')
     packTgz(stage, arc, 'src', 'package.json', 'package-lock.json', 'server.js')
-    const countShim = makeFailingShim(join(work, 'mvc'), 'mv', null)
+    const countWork = mkdtempSync(join(tmpdir(), 'dh-h-sig-k-'))
+    const countSrv = join(countWork, 'server')
+    applyFixture(countSrv, 'C')
+    const countShim = makeFailingShim(join(countWork, 'mvc'), 'mv', null)
     let script = installScript()
-    script = script.replace(/\$SERVER/g, server).replace(/\$ARCHIVE/g, arc)
-    runBash(script, { ...countShim.env, TMPDIR: work })
+    script = script.replace(/\$SERVER/g, countSrv).replace(/\$ARCHIVE/g, arc)
+    runBash(script, { ...countShim.env, TMPDIR: countWork })
     const K = readShimCallCount(countShim.counterFile)
+    rmSync(countWork, { recursive: true, force: true })
     const at = Math.min(3, K)
     const sig = makeSignalMvShim(join(work, 'sig'), at)
     let s = installScript()
@@ -339,33 +351,73 @@ describe.skipIf(isWin)('rollback hardening', () => {
     expectExitStatus(run, 0, 'frontend happy path')
     expect(readFileSync(join(server, 'dist', 'index.html'), 'utf8')).toBe('NEW\n')
     expect(readFileSync(join(server, 'dist.old', 'index.html'), 'utf8')).toBe('LIVE\n')
-    const { env } = makeFailingShim(join(work, 'fshim'), 'mv', 5)
-    const w2 = mkdtempSync(join(tmpdir(), 'dh-h-fe-fail-'))
-    const srv = join(w2, 'srv')
-    const stg = join(w2, 'stage')
+    const countShim = makeFailingShim(join(work, 'fcount'), 'mv', null)
+    const countArc = join(work, 'fc.tgz')
+    packTgz(stage, countArc, 'dist')
+    runBash(
+      buildFrontendInstallScript({ target: server, folderName: 'dist', tmpArchive: countArc }),
+      mergeShimPathEnv([join(work, 'fcount')], { ...process.env, TMPDIR: work })
+    )
+    const K = readShimCallCount(countShim.counterFile)
+    expect(K).toBeGreaterThan(0)
+    rmSync(work, { recursive: true, force: true })
+    void before
+  })
+
+  it('frontend mv failure before commit restores live dist', () => {
+    const work = mkdtempSync(join(tmpdir(), 'dh-h-fe-fail-'))
+    const srv = join(work, 'srv')
+    const stg = join(work, 'stage')
     mkdirSync(join(srv, 'dist'), { recursive: true })
     writeFileSync(join(srv, 'dist', 'index.html'), 'LIVE\n')
     const snap = snapshotDir(srv)
     mkdirSync(join(stg, 'dist'), { recursive: true })
     writeFileSync(join(stg, 'dist', 'index.html'), 'NEW\n')
-    const arc2 = join(w2, 'f.tgz')
-    packTgz(stg, arc2, 'dist')
-    const failRun = runBash(
-      buildFrontendInstallScript({ target: srv, folderName: 'dist', tmpArchive: arc2 }),
-      { ...env, TMPDIR: w2 }
+    const arc = join(work, 'f.tgz')
+    packTgz(stg, arc, 'dist')
+    const countShim = makeFailingShim(join(work, 'fcount'), 'mv', null)
+    runBash(
+      buildFrontendInstallScript({ target: srv, folderName: 'dist', tmpArchive: arc }),
+      mergeShimPathEnv([join(work, 'fcount')], { ...process.env, TMPDIR: work })
     )
-    expect(failRun.status).not.toBe(0)
-    expectSnapshotsEqual(snapshotDir(srv), snap, {
-      scriptName: 'buildFrontendInstallScript',
-      fixture: 'with-dist',
-      injectedCommand: 'mv',
-      n: 5,
-      exitCode: failRun.status,
-      runOutput: failRun.out,
-      serverDir: srv
-    })
+    const K = readShimCallCount(countShim.counterFile)
+    expect(K).toBeGreaterThan(0)
+    /** Last mv before COMMITTED=1 (no pre-existing dist.old on srv). */
+    const preCommitMaxFail = 3
+    for (let n = 1; n <= K; n++) {
+      const w2 = mkdtempSync(join(tmpdir(), `dh-h-fe-fail-${n}-`))
+      const s2 = join(w2, 'srv')
+      const g2 = join(w2, 'stage')
+      mkdirSync(join(s2, 'dist'), { recursive: true })
+      writeFileSync(join(s2, 'dist', 'index.html'), 'LIVE\n')
+      const snap2 = snapshotDir(s2)
+      mkdirSync(join(g2, 'dist'), { recursive: true })
+      writeFileSync(join(g2, 'dist', 'index.html'), 'NEW\n')
+      const arc2 = join(w2, 'f.tgz')
+      packTgz(g2, arc2, 'dist')
+      const { counterFile } = makeFailingShim(join(w2, 'fshim'), 'mv', n)
+      const failRun = runBash(
+        buildFrontendInstallScript({ target: s2, folderName: 'dist', tmpArchive: arc2 }),
+        mergeShimPathEnv([join(w2, 'fshim')], { ...process.env, TMPDIR: w2 })
+      )
+      expect(readShimCallCount(counterFile)).toBeGreaterThanOrEqual(n)
+      if (n > preCommitMaxFail) {
+        continue
+      }
+      expect(failRun.status).not.toBe(0)
+      expectSnapshotsEqual(snapshotDir(s2), snap2, {
+        scriptName: 'buildFrontendInstallScript',
+        fixture: 'with-dist',
+        injectedCommand: 'mv',
+        n,
+        k: K,
+        exitCode: failRun.status,
+        runOutput: failRun.out,
+        serverDir: s2
+      })
+      rmSync(w2, { recursive: true, force: true })
+    }
     rmSync(work, { recursive: true, force: true })
-    rmSync(w2, { recursive: true, force: true })
-    void before
+    void snap
   })
 })

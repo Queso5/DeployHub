@@ -26,11 +26,15 @@ MARKER_TMP=""
 HAD_SRC=0
 HAD_NM=0
 HAD_ROOT=()
+CREATED_SRC_OLD=0
+CREATED_NM_OLD=0
+CREATED_ROOT_OLD=()
 
 rollback_dir_item() {
   local item="$1"
   local had="$2"
-  if [ -e "$B/$item.old" ]; then
+  local created="$3"
+  if [ "$created" -eq 1 ] && [ -e "$B/$item.old" ]; then
     if [ -e "$B/$item" ]; then
       rm -rf "$B/$item" 2>/dev/null || true
     fi
@@ -48,7 +52,8 @@ rollback_dir_item() {
 rollback_file_item() {
   local item="$1"
   local had="$2"
-  if [ -f "$B/$item.old" ]; then
+  local created="$3"
+  if [ "$created" -eq 1 ] && [ -f "$B/$item.old" ]; then
     if [ -f "$B/$item" ]; then
       rm -f "$B/$item" 2>/dev/null || true
     fi
@@ -69,16 +74,17 @@ rollback_state() {
     return 0
   fi
   if [ "$SWAP_NM" -eq 1 ]; then
-    rollback_dir_item "node_modules" "$HAD_NM"
+    rollback_dir_item "node_modules" "$HAD_NM" "$CREATED_NM_OLD"
   fi
   i=$((\${#ROOT_FILES[@]} - 1))
   while [ "$i" -ge 0 ]; do
     f="\${ROOT_FILES[$i]}"
     had="\${HAD_ROOT[$i]}"
-    rollback_file_item "$f" "$had"
+    created="\${CREATED_ROOT_OLD[$i]:-0}"
+    rollback_file_item "$f" "$had" "$created"
     i=$((i - 1))
   done
-  rollback_dir_item "$S" "$HAD_SRC"
+  rollback_dir_item "$S" "$HAD_SRC" "$CREATED_SRC_OLD"
   if [ -n "$PREV_OLD_BK" ]; then
     if [ -e "$PREV_OLD_BK/$S.old" ]; then
       if ! mv "$PREV_OLD_BK/$S.old" "$B/$S.old" 2>/dev/null; then
@@ -129,6 +135,10 @@ cleanup_backend_workdirs() {
   rm -rf "$DEPS_STAGING" 2>/dev/null || true
   for d in "$B"/.deployhub-*; do
     if [ ! -e "$d" ]; then
+      continue
+    fi
+    bn="\${d##*/}"
+    if [ "$bn" = ".deployhub-last-swap" ] || [ "$bn" = ".deployhub-deps-staging" ]; then
       continue
     fi
     case "$d" in
@@ -200,30 +210,35 @@ for f in "\${ROOT_FILES[@]}"; do
 done
 PREV_OLD_BK=$(mktemp -d "$B/.deployhub-prev-XXXXXX")
 PLAN_STARTED=1
-if [ -e "$B/$S.old" ]; then mv "$B/$S.old" "$PREV_OLD_BK/$S.old"; fi
+if [ -e "$B/$S.old" ]; then mv "$B/$S.old" "$PREV_OLD_BK/$S.old" || exit 1; fi
 for f in "\${ROOT_FILES[@]}"; do
-  if [ -f "$B/$f.old" ]; then mv "$B/$f.old" "$PREV_OLD_BK/$f.old"; fi
+  if [ -f "$B/$f.old" ]; then mv "$B/$f.old" "$PREV_OLD_BK/$f.old" || exit 1; fi
 done
-if [ -d "$B/node_modules.old" ]; then mv "$B/node_modules.old" "$PREV_OLD_BK/node_modules.old"; fi
-if [ -f "$B/.deployhub-last-swap" ]; then mv "$B/.deployhub-last-swap" "$PREV_OLD_BK/.deployhub-last-swap"; fi
+if [ -d "$B/node_modules.old" ]; then mv "$B/node_modules.old" "$PREV_OLD_BK/node_modules.old" || exit 1; fi
+if [ -f "$B/.deployhub-last-swap" ]; then mv "$B/.deployhub-last-swap" "$PREV_OLD_BK/.deployhub-last-swap" || exit 1; fi
 
+CREATED_SRC_OLD=0
 if [ -d "$B/$S" ]; then
-  mv "$B/$S" "$B/$S.old"
+  mv "$B/$S" "$B/$S.old" || exit 1
+  CREATED_SRC_OLD=1
 fi
-mv "$N/$S" "$B/$S"
+mv "$N/$S" "$B/$S" || exit 1
 MARKER_LINES+=("$S")
 
 for f in "\${ROOT_FILES[@]}"; do
+  created=0
   if [ -f "$B/$f" ]; then
-    mv "$B/$f" "$B/$f.old"
+    mv "$B/$f" "$B/$f.old" || exit 1
+    created=1
   fi
-  mv "$N/$f" "$B/$f"
+  CREATED_ROOT_OLD+=($created)
+  mv "$N/$f" "$B/$f" || exit 1
   MARKER_LINES+=("$f")
 done
 
 MARKER_TMP=$(mktemp "$B/.deployhub-marker.XXXXXX")
 printf '%s\\n' "\${MARKER_LINES[@]}" > "$MARKER_TMP"
-mv -f "$MARKER_TMP" "$B/.deployhub-last-swap"
+mv -f "$MARKER_TMP" "$B/.deployhub-last-swap" || exit 1
 MARKER_TMP=""
 cleanup_backend_workdirs
 trap - EXIT
@@ -314,15 +329,15 @@ mkdir -p "$T"
 N=$(mktemp -d "$T/.deployhub-XXXXXX")
 PREV_BK=$(mktemp -d "$T/.deployhub-prev-XXXXXX")
 if [ -e "$T/$F.old" ]; then
-  mv "$T/$F.old" "$PREV_BK/$F.old"
+  mv "$T/$F.old" "$PREV_BK/$F.old" || exit 1
 fi
 ( umask 022; tar -xzpf "$TMP" -C "$N" )
 [ -d "$N/$F" ] || { echo "archive is missing $F" >&2 || true; exit 1; }
-mv "$N/$F" "$T/$F.new"
+mv "$N/$F" "$T/$F.new" || exit 1
 if [ -d "$T/$F" ]; then
-  mv "$T/$F" "$PREV_BK/$F"
+  mv "$T/$F" "$PREV_BK/$F" || exit 1
 fi
-mv "$T/$F.new" "$T/$F"
+mv "$T/$F.new" "$T/$F" || exit 1
 COMMITTED=1
 if [ -d "$PREV_BK/$F" ]; then
   if [ -e "$T/$F.old" ]; then

@@ -20,82 +20,158 @@ fi
 ROOT_FILES=('package.json' 'package-lock.json' 'server.js')
 N=""
 PREV_OLD_BK=""
-OLD_MOVED=()
-NEW_PLACED=()
 MARKER_LINES=()
 ROLLBACK_FAILED=0
 DEPS_STAGING="$B/.deployhub-deps-staging"
 
-rollback_partial() {
-  local item failed=0 restored_all=1
-  local i
-  for (( i=${#NEW_PLACED[@]}-1; i>=0; i-- )); do
-    item="${NEW_PLACED[$i]}"
-    if [ "$item" = "$S" ] || [ "$item" = "node_modules" ]; then
-      if [ -e "$B/$item" ]; then
-        rm -rf "$B/$item" 2>/dev/null || failed=1
-      fi
-    else
-      if [ -e "$B/$item" ]; then
-        rm -f "$B/$item" 2>/dev/null || failed=1
-      fi
+SWAP_NM=0
+PLAN_STARTED=0
+MARKER_TMP=""
+HAD_SRC=0
+HAD_NM=0
+HAD_ROOT=()
+CREATED_SRC_OLD=0
+CREATED_NM_OLD=0
+CREATED_ROOT_OLD=()
+
+rollback_dir_item() {
+  local item="$1"
+  local had="$2"
+  local created="$3"
+  if [ "$created" -eq 1 ] && [ -e "$B/$item.old" ]; then
+    if [ -e "$B/$item" ]; then
+      rm -rf "$B/$item" 2>/dev/null || true
     fi
-  done
-  for (( i=${#OLD_MOVED[@]}-1; i>=0; i-- )); do
-    item="${OLD_MOVED[$i]}"
-    if [ -e "$B/$item.old" ]; then
-      if [ "$item" = "$S" ] || [ "$item" = "node_modules" ]; then
-        rm -rf "$B/$item" 2>/dev/null || true
-        if ! mv "$B/$item.old" "$B/$item" 2>/dev/null; then
-          failed=1
-        fi
-      else
-        rm -f "$B/$item" 2>/dev/null || true
-        if ! mv "$B/$item.old" "$B/$item" 2>/dev/null; then
-          failed=1
-        fi
-      fi
-    else
-      failed=1
+    if ! mv "$B/$item.old" "$B/$item" 2>/dev/null; then
+      ROLLBACK_FAILED=1
     fi
+  elif [ "$had" -eq 0 ]; then
+    if [ -e "$B/$item" ]; then
+      rm -rf "$B/$item" 2>/dev/null || true
+    fi
+  fi
+  return 0
+}
+
+rollback_file_item() {
+  local item="$1"
+  local had="$2"
+  local created="$3"
+  if [ "$created" -eq 1 ] && [ -f "$B/$item.old" ]; then
+    if [ -f "$B/$item" ]; then
+      rm -f "$B/$item" 2>/dev/null || true
+    fi
+    if ! mv "$B/$item.old" "$B/$item" 2>/dev/null; then
+      ROLLBACK_FAILED=1
+    fi
+  elif [ "$had" -eq 0 ]; then
+    if [ -f "$B/$item" ]; then
+      rm -f "$B/$item" 2>/dev/null || true
+    fi
+  fi
+  return 0
+}
+
+rollback_state() {
+  local i f had restored_all=1
+  if [ "$PLAN_STARTED" -eq 0 ]; then
+    return 0
+  fi
+  if [ "$SWAP_NM" -eq 1 ]; then
+    rollback_dir_item "node_modules" "$HAD_NM" "$CREATED_NM_OLD"
+  fi
+  i=$((${#ROOT_FILES[@]} - 1))
+  while [ "$i" -ge 0 ]; do
+    f="${ROOT_FILES[$i]}"
+    had="${HAD_ROOT[$i]}"
+    created="${CREATED_ROOT_OLD[$i]:-0}"
+    rollback_file_item "$f" "$had" "$created"
+    i=$((i - 1))
   done
+  rollback_dir_item "$S" "$HAD_SRC" "$CREATED_SRC_OLD"
   if [ -n "$PREV_OLD_BK" ]; then
     if [ -e "$PREV_OLD_BK/$S.old" ]; then
       if ! mv "$PREV_OLD_BK/$S.old" "$B/$S.old" 2>/dev/null; then
         restored_all=0
-        failed=1
+        ROLLBACK_FAILED=1
       fi
     fi
     for f in "${ROOT_FILES[@]}"; do
       if [ -f "$PREV_OLD_BK/$f.old" ]; then
         if ! mv "$PREV_OLD_BK/$f.old" "$B/$f.old" 2>/dev/null; then
           restored_all=0
-          failed=1
+          ROLLBACK_FAILED=1
         fi
       fi
     done
     if [ -d "$PREV_OLD_BK/node_modules.old" ]; then
       if ! mv "$PREV_OLD_BK/node_modules.old" "$B/node_modules.old" 2>/dev/null; then
         restored_all=0
-        failed=1
+        ROLLBACK_FAILED=1
       fi
     fi
     if [ -f "$PREV_OLD_BK/.deployhub-last-swap" ]; then
       if ! mv "$PREV_OLD_BK/.deployhub-last-swap" "$B/.deployhub-last-swap" 2>/dev/null; then
         restored_all=0
-        failed=1
+        ROLLBACK_FAILED=1
       fi
     fi
     if [ "$restored_all" -eq 1 ]; then
       rm -rf "$PREV_OLD_BK" 2>/dev/null || true
       PREV_OLD_BK=""
     else
-      ROLLBACK_FAILED=1
       echo "ROLLBACK INCOMPLETE: backups preserved at $PREV_OLD_BK" >&2 || true
     fi
   fi
-  if [ "$failed" -ne 0 ]; then
-    ROLLBACK_FAILED=1
+  return 0
+}
+
+cleanup_backend_workdirs() {
+  local d
+  if [ -n "$N" ]; then
+    rm -rf "$N" 2>/dev/null || true
+    N=""
+  fi
+  if [ -n "$MARKER_TMP" ]; then
+    rm -f "$MARKER_TMP" 2>/dev/null || true
+    MARKER_TMP=""
+  fi
+  rm -rf "$DEPS_STAGING" 2>/dev/null || true
+  for d in "$B"/.deployhub-*; do
+    if [ ! -e "$d" ]; then
+      continue
+    fi
+    bn="${d##*/}"
+    if [ "$bn" = ".deployhub-last-swap" ] || [ "$bn" = ".deployhub-deps-staging" ]; then
+      continue
+    fi
+    case "$d" in
+      *".deployhub-prev-"*)
+        if [ "$ROLLBACK_FAILED" -eq 0 ]; then
+          rm -rf "$d" 2>/dev/null || true
+        fi
+        ;;
+      *)
+        rm -rf "$d" 2>/dev/null || true
+        ;;
+    esac
+  done
+  for d in "$B"/.deployhub-marker.*; do
+    if [ -e "$d" ]; then
+      rm -f "$d" 2>/dev/null || true
+    fi
+  done
+  if [ -n "$TMP" ]; then
+    rm -f "$TMP" 2>/dev/null || true
+    TMP=""
+  fi
+  if [ "$ROLLBACK_FAILED" -eq 0 ]; then
+    if [ -n "$PREV_OLD_BK" ]; then
+      rm -rf "$PREV_OLD_BK" 2>/dev/null || true
+      PREV_OLD_BK=""
+    fi
+  elif [ -n "$PREV_OLD_BK" ]; then
+    echo "ROLLBACK INCOMPLETE: backups preserved at $PREV_OLD_BK" >&2 || true
   fi
   return 0
 }
@@ -103,30 +179,12 @@ rollback_partial() {
 on_exit() {
   local ec=$?
   if [ "$ec" -ne 0 ]; then
-    if [ -n "$PREV_OLD_BK" ] || [ ${#NEW_PLACED[@]} -gt 0 ] || [ ${#OLD_MOVED[@]} -gt 0 ]; then
+    if [ "$PLAN_STARTED" -eq 1 ]; then
       echo "backend install failed; rolling back partial swap" >&2 || true
-      rollback_partial
+      rollback_state
     fi
   fi
-  if [ -n "$N" ]; then
-    rm -rf "$N" 2>/dev/null || true
-    N=""
-  fi
-  rm -rf "$DEPS_STAGING" 2>/dev/null || true
-  if [ -n "$TMP" ]; then
-    rm -f "$TMP" 2>/dev/null || true
-    TMP=""
-  fi
-  if [ "$ROLLBACK_FAILED" -eq 1 ]; then
-    if [ -n "$PREV_OLD_BK" ]; then
-      echo "ROLLBACK INCOMPLETE: backups preserved at $PREV_OLD_BK" >&2 || true
-    fi
-  else
-    if [ -n "$PREV_OLD_BK" ]; then
-      rm -rf "$PREV_OLD_BK" 2>/dev/null || true
-      PREV_OLD_BK=""
-    fi
-  fi
+  cleanup_backend_workdirs
   exit "$ec"
 }
 trap on_exit EXIT
@@ -157,9 +215,9 @@ echo "Installing backend dependencies (this can take a few minutes)..." >&2 || t
 (
   cd "$DEPS_STAGING"
   if command -v timeout >/dev/null 2>&1; then
-    timeout 900 bash -lc 'npm ci --omit=dev --no-audit --no-fund'
+    timeout 900 bash -lc "npm ci --omit=dev --no-audit --no-fund"
   else
-    bash -lc 'npm ci --omit=dev --no-audit --no-fund'
+    bash -lc "npm ci --omit=dev --no-audit --no-fund"
   fi
 ) || {
   echo "dependency install failed; live version untouched" >&2 || true
@@ -171,56 +229,70 @@ if [ ! -d "$DEPS_STAGING/node_modules" ]; then
   rm -rf "$DEPS_STAGING"
   exit 1
 fi
-PREV_OLD_BK=$(mktemp -d "$B/.deployhub-prev-XXXXXX")
-if [ -e "$B/$S.old" ]; then mv "$B/$S.old" "$PREV_OLD_BK/$S.old"; fi
-for f in "${ROOT_FILES[@]}"; do
-  if [ -f "$B/$f.old" ]; then mv "$B/$f.old" "$PREV_OLD_BK/$f.old"; fi
-done
-if [ -d "$B/node_modules.old" ]; then mv "$B/node_modules.old" "$PREV_OLD_BK/node_modules.old"; fi
-if [ -f "$B/.deployhub-last-swap" ]; then mv "$B/.deployhub-last-swap" "$PREV_OLD_BK/.deployhub-last-swap"; fi
-
+HAD_SRC=0
 if [ -d "$B/$S" ]; then
-  mv "$B/$S" "$B/$S.old"
-  OLD_MOVED+=("$S")
+  HAD_SRC=1
 fi
-mv "$N/$S" "$B/$S"
-NEW_PLACED+=("$S")
+HAD_NM=0
+if [ -d "$B/node_modules" ]; then
+  HAD_NM=1
+fi
+HAD_ROOT=()
+for f in "${ROOT_FILES[@]}"; do
+  had=0
+  if [ -f "$B/$f" ]; then
+    had=1
+  fi
+  HAD_ROOT+=($had)
+done
+PREV_OLD_BK=$(mktemp -d "$B/.deployhub-prev-XXXXXX")
+PLAN_STARTED=1
+if [ -e "$B/$S.old" ]; then mv "$B/$S.old" "$PREV_OLD_BK/$S.old" || exit 1; fi
+for f in "${ROOT_FILES[@]}"; do
+  if [ -f "$B/$f.old" ]; then mv "$B/$f.old" "$PREV_OLD_BK/$f.old" || exit 1; fi
+done
+if [ -d "$B/node_modules.old" ]; then mv "$B/node_modules.old" "$PREV_OLD_BK/node_modules.old" || exit 1; fi
+if [ -f "$B/.deployhub-last-swap" ]; then mv "$B/.deployhub-last-swap" "$PREV_OLD_BK/.deployhub-last-swap" || exit 1; fi
+
+CREATED_SRC_OLD=0
+if [ -d "$B/$S" ]; then
+  mv "$B/$S" "$B/$S.old" || exit 1
+  CREATED_SRC_OLD=1
+fi
+mv "$N/$S" "$B/$S" || exit 1
 MARKER_LINES+=("$S")
 
 for f in "${ROOT_FILES[@]}"; do
+  created=0
   if [ -f "$B/$f" ]; then
-    mv "$B/$f" "$B/$f.old"
-    OLD_MOVED+=("$f")
+    mv "$B/$f" "$B/$f.old" || exit 1
+    created=1
   fi
-  mv "$N/$f" "$B/$f"
-  NEW_PLACED+=("$f")
+  CREATED_ROOT_OLD+=($created)
+  mv "$N/$f" "$B/$f" || exit 1
   MARKER_LINES+=("$f")
 done
 
+SWAP_NM=1
+CREATED_NM_OLD=0
 if [ -d "$B/node_modules" ]; then
-  mv "$B/node_modules" "$B/node_modules.old"
-  OLD_MOVED+=("node_modules")
+  mv "$B/node_modules" "$B/node_modules.old" || exit 1
+  CREATED_NM_OLD=1
 fi
-mv "$DEPS_STAGING/node_modules" "$B/node_modules"
-NEW_PLACED+=("node_modules")
+mv "$DEPS_STAGING/node_modules" "$B/node_modules" || exit 1
 MARKER_LINES+=("node_modules")
 rm -rf "$DEPS_STAGING"
 
 MARKER_TMP=$(mktemp "$B/.deployhub-marker.XXXXXX")
 printf '%s\n' "${MARKER_LINES[@]}" > "$MARKER_TMP"
-mv -f "$MARKER_TMP" "$B/.deployhub-last-swap"
-
-rm -rf "$N"
-N=""
-rm -rf "$PREV_OLD_BK"
-PREV_OLD_BK=""
-rm -f "$TMP"
-TMP=""
+mv -f "$MARKER_TMP" "$B/.deployhub-last-swap" || exit 1
+MARKER_TMP=""
+cleanup_backend_workdirs
 trap - EXIT
 exit 0
 ```
 
-## buildBackendInstallScript — deps unchanged
+## buildBackendInstallScript — code-only (deps unchanged)
 
 ```bash
 set -e
@@ -238,82 +310,158 @@ fi
 ROOT_FILES=('package.json' 'package-lock.json' 'server.js')
 N=""
 PREV_OLD_BK=""
-OLD_MOVED=()
-NEW_PLACED=()
 MARKER_LINES=()
 ROLLBACK_FAILED=0
 DEPS_STAGING="$B/.deployhub-deps-staging"
 
-rollback_partial() {
-  local item failed=0 restored_all=1
-  local i
-  for (( i=${#NEW_PLACED[@]}-1; i>=0; i-- )); do
-    item="${NEW_PLACED[$i]}"
-    if [ "$item" = "$S" ] || [ "$item" = "node_modules" ]; then
-      if [ -e "$B/$item" ]; then
-        rm -rf "$B/$item" 2>/dev/null || failed=1
-      fi
-    else
-      if [ -e "$B/$item" ]; then
-        rm -f "$B/$item" 2>/dev/null || failed=1
-      fi
+SWAP_NM=0
+PLAN_STARTED=0
+MARKER_TMP=""
+HAD_SRC=0
+HAD_NM=0
+HAD_ROOT=()
+CREATED_SRC_OLD=0
+CREATED_NM_OLD=0
+CREATED_ROOT_OLD=()
+
+rollback_dir_item() {
+  local item="$1"
+  local had="$2"
+  local created="$3"
+  if [ "$created" -eq 1 ] && [ -e "$B/$item.old" ]; then
+    if [ -e "$B/$item" ]; then
+      rm -rf "$B/$item" 2>/dev/null || true
     fi
-  done
-  for (( i=${#OLD_MOVED[@]}-1; i>=0; i-- )); do
-    item="${OLD_MOVED[$i]}"
-    if [ -e "$B/$item.old" ]; then
-      if [ "$item" = "$S" ] || [ "$item" = "node_modules" ]; then
-        rm -rf "$B/$item" 2>/dev/null || true
-        if ! mv "$B/$item.old" "$B/$item" 2>/dev/null; then
-          failed=1
-        fi
-      else
-        rm -f "$B/$item" 2>/dev/null || true
-        if ! mv "$B/$item.old" "$B/$item" 2>/dev/null; then
-          failed=1
-        fi
-      fi
-    else
-      failed=1
+    if ! mv "$B/$item.old" "$B/$item" 2>/dev/null; then
+      ROLLBACK_FAILED=1
     fi
+  elif [ "$had" -eq 0 ]; then
+    if [ -e "$B/$item" ]; then
+      rm -rf "$B/$item" 2>/dev/null || true
+    fi
+  fi
+  return 0
+}
+
+rollback_file_item() {
+  local item="$1"
+  local had="$2"
+  local created="$3"
+  if [ "$created" -eq 1 ] && [ -f "$B/$item.old" ]; then
+    if [ -f "$B/$item" ]; then
+      rm -f "$B/$item" 2>/dev/null || true
+    fi
+    if ! mv "$B/$item.old" "$B/$item" 2>/dev/null; then
+      ROLLBACK_FAILED=1
+    fi
+  elif [ "$had" -eq 0 ]; then
+    if [ -f "$B/$item" ]; then
+      rm -f "$B/$item" 2>/dev/null || true
+    fi
+  fi
+  return 0
+}
+
+rollback_state() {
+  local i f had restored_all=1
+  if [ "$PLAN_STARTED" -eq 0 ]; then
+    return 0
+  fi
+  if [ "$SWAP_NM" -eq 1 ]; then
+    rollback_dir_item "node_modules" "$HAD_NM" "$CREATED_NM_OLD"
+  fi
+  i=$((${#ROOT_FILES[@]} - 1))
+  while [ "$i" -ge 0 ]; do
+    f="${ROOT_FILES[$i]}"
+    had="${HAD_ROOT[$i]}"
+    created="${CREATED_ROOT_OLD[$i]:-0}"
+    rollback_file_item "$f" "$had" "$created"
+    i=$((i - 1))
   done
+  rollback_dir_item "$S" "$HAD_SRC" "$CREATED_SRC_OLD"
   if [ -n "$PREV_OLD_BK" ]; then
     if [ -e "$PREV_OLD_BK/$S.old" ]; then
       if ! mv "$PREV_OLD_BK/$S.old" "$B/$S.old" 2>/dev/null; then
         restored_all=0
-        failed=1
+        ROLLBACK_FAILED=1
       fi
     fi
     for f in "${ROOT_FILES[@]}"; do
       if [ -f "$PREV_OLD_BK/$f.old" ]; then
         if ! mv "$PREV_OLD_BK/$f.old" "$B/$f.old" 2>/dev/null; then
           restored_all=0
-          failed=1
+          ROLLBACK_FAILED=1
         fi
       fi
     done
     if [ -d "$PREV_OLD_BK/node_modules.old" ]; then
       if ! mv "$PREV_OLD_BK/node_modules.old" "$B/node_modules.old" 2>/dev/null; then
         restored_all=0
-        failed=1
+        ROLLBACK_FAILED=1
       fi
     fi
     if [ -f "$PREV_OLD_BK/.deployhub-last-swap" ]; then
       if ! mv "$PREV_OLD_BK/.deployhub-last-swap" "$B/.deployhub-last-swap" 2>/dev/null; then
         restored_all=0
-        failed=1
+        ROLLBACK_FAILED=1
       fi
     fi
     if [ "$restored_all" -eq 1 ]; then
       rm -rf "$PREV_OLD_BK" 2>/dev/null || true
       PREV_OLD_BK=""
     else
-      ROLLBACK_FAILED=1
       echo "ROLLBACK INCOMPLETE: backups preserved at $PREV_OLD_BK" >&2 || true
     fi
   fi
-  if [ "$failed" -ne 0 ]; then
-    ROLLBACK_FAILED=1
+  return 0
+}
+
+cleanup_backend_workdirs() {
+  local d
+  if [ -n "$N" ]; then
+    rm -rf "$N" 2>/dev/null || true
+    N=""
+  fi
+  if [ -n "$MARKER_TMP" ]; then
+    rm -f "$MARKER_TMP" 2>/dev/null || true
+    MARKER_TMP=""
+  fi
+  rm -rf "$DEPS_STAGING" 2>/dev/null || true
+  for d in "$B"/.deployhub-*; do
+    if [ ! -e "$d" ]; then
+      continue
+    fi
+    bn="${d##*/}"
+    if [ "$bn" = ".deployhub-last-swap" ] || [ "$bn" = ".deployhub-deps-staging" ]; then
+      continue
+    fi
+    case "$d" in
+      *".deployhub-prev-"*)
+        if [ "$ROLLBACK_FAILED" -eq 0 ]; then
+          rm -rf "$d" 2>/dev/null || true
+        fi
+        ;;
+      *)
+        rm -rf "$d" 2>/dev/null || true
+        ;;
+    esac
+  done
+  for d in "$B"/.deployhub-marker.*; do
+    if [ -e "$d" ]; then
+      rm -f "$d" 2>/dev/null || true
+    fi
+  done
+  if [ -n "$TMP" ]; then
+    rm -f "$TMP" 2>/dev/null || true
+    TMP=""
+  fi
+  if [ "$ROLLBACK_FAILED" -eq 0 ]; then
+    if [ -n "$PREV_OLD_BK" ]; then
+      rm -rf "$PREV_OLD_BK" 2>/dev/null || true
+      PREV_OLD_BK=""
+    fi
+  elif [ -n "$PREV_OLD_BK" ]; then
+    echo "ROLLBACK INCOMPLETE: backups preserved at $PREV_OLD_BK" >&2 || true
   fi
   return 0
 }
@@ -321,30 +469,12 @@ rollback_partial() {
 on_exit() {
   local ec=$?
   if [ "$ec" -ne 0 ]; then
-    if [ -n "$PREV_OLD_BK" ] || [ ${#NEW_PLACED[@]} -gt 0 ] || [ ${#OLD_MOVED[@]} -gt 0 ]; then
+    if [ "$PLAN_STARTED" -eq 1 ]; then
       echo "backend install failed; rolling back partial swap" >&2 || true
-      rollback_partial
+      rollback_state
     fi
   fi
-  if [ -n "$N" ]; then
-    rm -rf "$N" 2>/dev/null || true
-    N=""
-  fi
-  rm -rf "$DEPS_STAGING" 2>/dev/null || true
-  if [ -n "$TMP" ]; then
-    rm -f "$TMP" 2>/dev/null || true
-    TMP=""
-  fi
-  if [ "$ROLLBACK_FAILED" -eq 1 ]; then
-    if [ -n "$PREV_OLD_BK" ]; then
-      echo "ROLLBACK INCOMPLETE: backups preserved at $PREV_OLD_BK" >&2 || true
-    fi
-  else
-    if [ -n "$PREV_OLD_BK" ]; then
-      rm -rf "$PREV_OLD_BK" 2>/dev/null || true
-      PREV_OLD_BK=""
-    fi
-  fi
+  cleanup_backend_workdirs
   exit "$ec"
 }
 trap on_exit EXIT
@@ -356,42 +486,167 @@ N=$(mktemp -d "$B/.deployhub-XXXXXX")
 for f in "${ROOT_FILES[@]}"; do
   [ -f "$N/$f" ] || { echo "archive is missing $f" >&2 || true; exit 1; }
 done
-PREV_OLD_BK=$(mktemp -d "$B/.deployhub-prev-XXXXXX")
-if [ -e "$B/$S.old" ]; then mv "$B/$S.old" "$PREV_OLD_BK/$S.old"; fi
-for f in "${ROOT_FILES[@]}"; do
-  if [ -f "$B/$f.old" ]; then mv "$B/$f.old" "$PREV_OLD_BK/$f.old"; fi
-done
-if [ -d "$B/node_modules.old" ]; then mv "$B/node_modules.old" "$PREV_OLD_BK/node_modules.old"; fi
-if [ -f "$B/.deployhub-last-swap" ]; then mv "$B/.deployhub-last-swap" "$PREV_OLD_BK/.deployhub-last-swap"; fi
-
+HAD_SRC=0
 if [ -d "$B/$S" ]; then
-  mv "$B/$S" "$B/$S.old"
-  OLD_MOVED+=("$S")
+  HAD_SRC=1
 fi
-mv "$N/$S" "$B/$S"
-NEW_PLACED+=("$S")
+HAD_NM=0
+if [ -d "$B/node_modules" ]; then
+  HAD_NM=1
+fi
+HAD_ROOT=()
+for f in "${ROOT_FILES[@]}"; do
+  had=0
+  if [ -f "$B/$f" ]; then
+    had=1
+  fi
+  HAD_ROOT+=($had)
+done
+PREV_OLD_BK=$(mktemp -d "$B/.deployhub-prev-XXXXXX")
+PLAN_STARTED=1
+if [ -e "$B/$S.old" ]; then mv "$B/$S.old" "$PREV_OLD_BK/$S.old" || exit 1; fi
+for f in "${ROOT_FILES[@]}"; do
+  if [ -f "$B/$f.old" ]; then mv "$B/$f.old" "$PREV_OLD_BK/$f.old" || exit 1; fi
+done
+if [ -d "$B/node_modules.old" ]; then mv "$B/node_modules.old" "$PREV_OLD_BK/node_modules.old" || exit 1; fi
+if [ -f "$B/.deployhub-last-swap" ]; then mv "$B/.deployhub-last-swap" "$PREV_OLD_BK/.deployhub-last-swap" || exit 1; fi
+
+CREATED_SRC_OLD=0
+if [ -d "$B/$S" ]; then
+  mv "$B/$S" "$B/$S.old" || exit 1
+  CREATED_SRC_OLD=1
+fi
+mv "$N/$S" "$B/$S" || exit 1
 MARKER_LINES+=("$S")
 
 for f in "${ROOT_FILES[@]}"; do
+  created=0
   if [ -f "$B/$f" ]; then
-    mv "$B/$f" "$B/$f.old"
-    OLD_MOVED+=("$f")
+    mv "$B/$f" "$B/$f.old" || exit 1
+    created=1
   fi
-  mv "$N/$f" "$B/$f"
-  NEW_PLACED+=("$f")
+  CREATED_ROOT_OLD+=($created)
+  mv "$N/$f" "$B/$f" || exit 1
   MARKER_LINES+=("$f")
 done
 
 MARKER_TMP=$(mktemp "$B/.deployhub-marker.XXXXXX")
 printf '%s\n' "${MARKER_LINES[@]}" > "$MARKER_TMP"
-mv -f "$MARKER_TMP" "$B/.deployhub-last-swap"
+mv -f "$MARKER_TMP" "$B/.deployhub-last-swap" || exit 1
+MARKER_TMP=""
+cleanup_backend_workdirs
+trap - EXIT
+exit 0
+```
 
-rm -rf "$N"
+## buildFrontendInstallScript
+
+```bash
+set -e
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap '' PIPE
+T='/var/www/app/frontend'
+F='dist'
+TMP='/tmp/deployhub_REDACTED.tgz'
+if [ -z "$T" ] || [ "$T" = "/" ]; then
+  echo "refusing unsafe target path" >&2 || true
+  exit 1
+fi
 N=""
-rm -rf "$PREV_OLD_BK"
-PREV_OLD_BK=""
-rm -f "$TMP"
-TMP=""
+PREV_BK=""
+ROLLBACK_FAILED=0
+COMMITTED=0
+
+fe_cleanup_temps() {
+  if [ -n "$N" ]; then
+    rm -rf "$N" 2>/dev/null || true
+    N=""
+  fi
+  if [ -n "$PREV_BK" ] && [ "$ROLLBACK_FAILED" -eq 0 ]; then
+    rm -rf "$PREV_BK" 2>/dev/null || true
+    PREV_BK=""
+  fi
+  if [ -n "$TMP" ]; then
+    rm -f "$TMP" 2>/dev/null || true
+    TMP=""
+  fi
+  return 0
+}
+
+fe_rollback() {
+  local failed=0
+  if [ -e "$T/$F.new" ]; then
+    rm -rf "$T/$F.new" 2>/dev/null || failed=1
+  fi
+  if [ -n "$PREV_BK" ] && [ -e "$PREV_BK/$F" ]; then
+    if [ -e "$T/$F" ]; then
+      rm -rf "$T/$F" 2>/dev/null || true
+    fi
+    if ! mv "$PREV_BK/$F" "$T/$F" 2>/dev/null; then
+      failed=1
+    fi
+  fi
+  if [ -n "$PREV_BK" ] && [ -e "$PREV_BK/$F.old" ]; then
+    if [ -e "$T/$F.old" ]; then
+      rm -rf "$T/$F.old" 2>/dev/null || true
+    fi
+    if ! mv "$PREV_BK/$F.old" "$T/$F.old" 2>/dev/null; then
+      failed=1
+    fi
+  fi
+  if [ "$failed" -ne 0 ]; then
+    ROLLBACK_FAILED=1
+    echo "CRITICAL: could not restore previous version; backup at $PREV_BK" >&2 || true
+    return 1
+  fi
+  return 0
+}
+
+finish() {
+  local ec=$?
+  if [ "$ec" -ne 0 ]; then
+    if [ "$COMMITTED" -eq 0 ]; then
+      if fe_rollback; then
+        :
+      else
+        ec=4
+      fi
+    fi
+  fi
+  fe_cleanup_temps
+  exit "$ec"
+}
+trap finish EXIT
+
+# Two renames ($F -> backup, $F.new -> $F) are brief; live $F may be absent for a moment.
+mkdir -p "$T"
+N=$(mktemp -d "$T/.deployhub-XXXXXX")
+PREV_BK=$(mktemp -d "$T/.deployhub-prev-XXXXXX")
+if [ -e "$T/$F.old" ]; then
+  mv "$T/$F.old" "$PREV_BK/$F.old" || exit 1
+fi
+( umask 022; tar -xzpf "$TMP" -C "$N" )
+[ -d "$N/$F" ] || { echo "archive is missing $F" >&2 || true; exit 1; }
+mv "$N/$F" "$T/$F.new" || exit 1
+if [ -d "$T/$F" ]; then
+  mv "$T/$F" "$PREV_BK/$F" || exit 1
+fi
+mv "$T/$F.new" "$T/$F" || exit 1
+COMMITTED=1
+if [ -d "$PREV_BK/$F" ]; then
+  if [ -e "$T/$F.old" ]; then
+    rm -rf "$T/$F.old" 2>/dev/null || echo "warning: could not remove stale $F.old" >&2 || true
+  fi
+  if ! mv "$PREV_BK/$F" "$T/$F.old" 2>/dev/null; then
+    echo "warning: could not save previous $F as $F.old" >&2 || true
+  fi
+fi
+if [ -e "$PREV_BK/$F.old" ]; then
+  rm -rf "$PREV_BK/$F.old" 2>/dev/null || true
+fi
+fe_cleanup_temps
 trap - EXIT
 exit 0
 ```
@@ -505,126 +760,22 @@ fi
 exit 0
 ```
 
-## buildFrontendInstallScript
+## buildInstallDepsScript
 
 ```bash
 set -e
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
-trap '' PIPE
-T='/var/www/app/frontend'
-F='dist'
-TMP='/tmp/deployhub_REDACTED.tgz'
-if [ -z "$T" ] || [ "$T" = "/" ]; then
-  echo "refusing unsafe target path" >&2 || true
-  exit 1
+cd '/var/www/app/api'
+if command -v timeout >/dev/null 2>&1; then
+  timeout 900 bash -lc "npm ci --omit=dev --no-audit --no-fund"
+else
+  bash -lc "npm ci --omit=dev --no-audit --no-fund"
 fi
-N=""
-PREV_BK=""
-OLD_MOVED=()
-NEW_PLACED=()
-ROLLBACK_FAILED=0
+```
 
-fe_cleanup_temps() {
-  if [ -n "$N" ]; then
-    rm -rf "$N" 2>/dev/null || true
-    N=""
-  fi
-  if [ -n "$PREV_BK" ] && [ "$ROLLBACK_FAILED" -eq 0 ]; then
-    rm -rf "$PREV_BK" 2>/dev/null || true
-    PREV_BK=""
-  fi
-  if [ -n "$TMP" ]; then
-    rm -f "$TMP" 2>/dev/null || true
-    TMP=""
-  fi
-  return 0
-}
+## buildRestartScript
 
-fe_rollback() {
-  local item failed=0
-  local i
-  for (( i=${#NEW_PLACED[@]}-1; i>=0; i-- )); do
-    item="${NEW_PLACED[$i]}"
-    if [ "$item" = "$F.new" ] || [ "$item" = "$F" ]; then
-      if [ -e "$T/$F" ]; then
-        rm -rf "$T/$F" 2>/dev/null || failed=1
-      fi
-    fi
-    if [ "$item" = "$F.new" ]; then
-      if [ -e "$T/$F.new" ]; then
-        rm -rf "$T/$F.new" 2>/dev/null || failed=1
-      fi
-    fi
-  done
-  for (( i=${#OLD_MOVED[@]}-1; i>=0; i-- )); do
-    item="${OLD_MOVED[$i]}"
-    if [ -n "$PREV_BK" ] && [ -d "$PREV_BK/$F" ]; then
-      if [ -e "$T/$F" ]; then
-        rm -rf "$T/$F" 2>/dev/null || true
-      fi
-      if ! mv "$PREV_BK/$F" "$T/$F" 2>/dev/null; then
-        failed=1
-      fi
-    fi
-  done
-  if [ -n "$PREV_BK" ] && [ -e "$PREV_BK/$F.old" ]; then
-    if [ -e "$T/$F.old" ]; then
-      rm -rf "$T/$F.old" 2>/dev/null || true
-    fi
-    if ! mv "$PREV_BK/$F.old" "$T/$F.old" 2>/dev/null; then
-      failed=1
-    fi
-  fi
-  if [ "$failed" -ne 0 ]; then
-    ROLLBACK_FAILED=1
-    echo "CRITICAL: could not restore previous version; backup at $PREV_BK" >&2 || true
-    return 1
-  fi
-  return 0
-}
-
-finish() {
-  local ec=$?
-  if [ "$ec" -ne 0 ]; then
-    if fe_rollback; then
-      :
-    else
-      ec=4
-    fi
-  fi
-  fe_cleanup_temps
-  exit "$ec"
-}
-trap finish EXIT
-
-mkdir -p "$T"
-N=$(mktemp -d "$T/.deployhub-XXXXXX")
-PREV_BK=$(mktemp -d "$T/.deployhub-prev-XXXXXX")
-if [ -e "$T/$F.old" ]; then
-  mv "$T/$F.old" "$PREV_BK/$F.old"
-fi
-( umask 022; tar -xzpf "$TMP" -C "$N" )
-[ -d "$N/$F" ] || { echo "archive is missing $F" >&2 || true; exit 1; }
-mv "$N/$F" "$T/$F.new"
-NEW_PLACED+=("$F.new")
-if [ -d "$T/$F" ]; then
-  mv "$T/$F" "$PREV_BK/$F"
-  OLD_MOVED+=("$F")
-fi
-mv "$T/$F.new" "$T/$F"
-NEW_PLACED+=("$F")
-if [ -d "$PREV_BK/$F" ]; then
-  if [ -e "$T/$F.old" ]; then
-    rm -rf "$T/$F.old"
-  fi
-  mv "$PREV_BK/$F" "$T/$F.old"
-fi
-if [ -e "$PREV_BK/$F.old" ]; then
-  rm -rf "$PREV_BK/$F.old"
-fi
-fe_cleanup_temps
-trap - EXIT
-exit 0
+```bash
+set -e
+cd '/var/www/app/api'
+pm2 restart 'app-api'
 ```

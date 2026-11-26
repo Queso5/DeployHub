@@ -14,6 +14,7 @@ import {
   expectExitStatus,
   expectSnapshotsEqual,
   makeFailingShim,
+  mergeShimPathEnv,
   npmShimShellInit,
   readShimCallCount,
   snapshotDir
@@ -282,7 +283,11 @@ describe.skipIf(isWin)('staged deps + node_modules (bash)', () => {
     const server = join(work, 'server')
     const stage = join(work, 'stage')
     const npmShim = makeNpmShim(join(work, 'bin'), 'ok')
-    const env = { ...makeDfLowSpaceShim(join(work, 'dfbin')), ...npmShim.env, TMPDIR: work }
+    makeDfLowSpaceShim(join(work, 'dfbin'))
+    const env = mergeShimPathEnv(
+      [join(work, 'dfbin'), join(work, 'bin')],
+      { ...process.env, TMPDIR: work }
+    )
     mkdirSync(server, { recursive: true })
     seedBackend(server, 'OLD', true)
     const before = snapshotDir(server)
@@ -336,9 +341,9 @@ describe.skipIf(isWin)('staged deps + node_modules (bash)', () => {
         hasLockFile: true,
         npmShellInit: npmShim.shellInit
       }),
-      { ...countShim.env, ...npmShim.env, TMPDIR: work }
+      mergeShimPathEnv([join(work, 'mvcount'), join(work, 'bin0')], { ...process.env, TMPDIR: work })
     )
-    const K = Number(readFileSync(countShim.counterFile, 'utf8').trim())
+    const K = readShimCallCount(countShim.counterFile)
     expect(K).toBeGreaterThan(3)
 
     for (let n = 1; n <= K; n++) {
@@ -353,7 +358,7 @@ describe.skipIf(isWin)('staged deps + node_modules (bash)', () => {
       seedBackend(stg, 'NEW')
       const arc = join(w2, 'b.tgz')
       packTgz(stg, arc, 'src', 'package.json', 'package-lock.json', 'server.js')
-      const { env } = makeFailingShim(shimRoot, 'mv', n)
+      const { counterFile } = makeFailingShim(shimRoot, 'mv', n)
       const run = runBash(
         buildBackendInstallScript({
           target: srv,
@@ -364,8 +369,9 @@ describe.skipIf(isWin)('staged deps + node_modules (bash)', () => {
           hasLockFile: true,
           npmShellInit: npmOk.shellInit
         }),
-        { ...process.env, TMPDIR: w2, ...env, ...npmOk.env }
+        mergeShimPathEnv([shimRoot, join(w2, 'npmshim')], { ...process.env, TMPDIR: w2 })
       )
+      expect(readShimCallCount(counterFile)).toBeGreaterThanOrEqual(n)
       expect(run.status).not.toBe(0)
       expectSnapshotsEqual(snapshotDir(srv), snap, {
         scriptName: 'buildBackendInstallScript-auto',

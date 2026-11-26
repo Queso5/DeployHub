@@ -277,7 +277,9 @@ exec '${real.replace(/'/g, `'\\''`)}' "$@"
 
 export function listDeployhubTempNames(serverRoot: string): string[] {
   if (!existsSync(serverRoot)) return []
-  return readdirSync(serverRoot).filter((n) => n.startsWith('.deployhub-'))
+  return readdirSync(serverRoot).filter(
+    (n) => n.startsWith('.deployhub-') && n !== DEPLOYHUB_SWAP_MARKER
+  )
 }
 
 /** Pack with 0644 files / 0755 dirs for permission assertions after extract. */
@@ -319,4 +321,17 @@ export function modeOctal(filePath: string): number {
 export function npmShimShellInit(shimDir: string): string {
   const q = shimDir.replace(/'/g, `'\\''`)
   return `export PATH='${q}':$PATH`
+}
+
+/** Combine multiple exec-test shim dirs into one PATH (order = precedence). */
+export function mergeShimPathEnv(
+  shimDirs: string[],
+  base: NodeJS.ProcessEnv = process.env
+): NodeJS.ProcessEnv {
+  const prefix = shimDirs.filter(Boolean).join(':')
+  const rest = base.PATH ?? process.env.PATH ?? ''
+  return {
+    ...base,
+    PATH: prefix ? `${prefix}:${rest}` : rest
+  }
 }

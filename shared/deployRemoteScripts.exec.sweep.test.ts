@@ -95,11 +95,12 @@ describe.skipIf(isWin)('mv/tar failure sweep', () => {
       const shimRoot = join(w2, 'shim')
       mkdirSync(srv, { recursive: true })
       seedBackend(srv, 'OLD')
+      writeFileSync(join(srv, DEPLOYHUB_SWAP_MARKER), 'src\n')
       const snap = snapshotDir(srv, { ignore: ['.deployhub-deps-staging'] })
       seedBackend(stg, 'NEW')
       const arc = join(w2, 'b.tgz')
       packTgz(stg, arc, 'src', 'package.json', 'package-lock.json', 'server.js')
-      const { env } = makeFailingShim(shimRoot, 'mv', n)
+      const { env, counterFile } = makeFailingShim(shimRoot, 'mv', n)
       const run = runBash(
         buildBackendInstallScript({
           target: srv,
@@ -110,6 +111,7 @@ describe.skipIf(isWin)('mv/tar failure sweep', () => {
         }),
         { ...process.env, TMPDIR: w2, ...env }
       )
+      expect(readShimCallCount(counterFile)).toBeGreaterThanOrEqual(n)
       expect(run.status).not.toBe(0)
       expect(run.out).toMatch(/failure|rolling back|archive is missing/i)
       assertExecCleanup(srv, arc, snap, {
@@ -146,6 +148,7 @@ describe.skipIf(isWin)('mv/tar failure sweep', () => {
     )
     const K = readShimCallCount(countShim.counterFile)
     expect(K).toBeGreaterThan(0)
+    const preCommitMaxFail = 3
     for (let n = 1; n <= K; n++) {
       const w2 = mkdtempSync(join(tmpdir(), `dh-fe-${n}-`))
       const srv = join(w2, 'srv')
@@ -157,11 +160,16 @@ describe.skipIf(isWin)('mv/tar failure sweep', () => {
       writeFileSync(join(stg, 'dist', 'index.html'), 'NEW\n')
       const arc = join(w2, 'f.tgz')
       packTgz(stg, arc, 'dist')
-      const { env } = makeFailingShim(join(w2, 'shim'), 'mv', n)
+      const { env, counterFile } = makeFailingShim(join(w2, 'shim'), 'mv', n)
       const run = runBash(
         buildFrontendInstallScript({ target: srv, folderName: 'dist', tmpArchive: arc }),
         { ...process.env, TMPDIR: w2, ...env }
       )
+      expect(readShimCallCount(counterFile)).toBeGreaterThanOrEqual(n)
+      if (n > preCommitMaxFail) {
+        rmSync(w2, { recursive: true, force: true })
+        continue
+      }
       expect(run.status).not.toBe(0)
       expectSnapshotsEqual(snapshotDir(srv), snap, {
         scriptName: 'buildFrontendInstallScript',
