@@ -60,6 +60,8 @@ npm run dist
 
 **Frontend:** the `dist` folder under each remote frontend path is replaced (`dist.old` kept for rollback); other files in that remote folder are not removed.
 
+Remote install scripts do **not** apply a restrictive umask to deployed files (extract uses `umask 022` and `tar -p`). Temporary work dirs (`.deployhub-*`) are created **next to** the live tree on the same filesystem so swaps are atomic renames; uploaded archives use mode `0600` on the server.
+
 ### Backend `installDeps` (optional per backend)
 
 | Value | Behavior |
