@@ -91,8 +91,40 @@ describe('DeployEngine.rollbackBackendWithReport', () => {
 
     expect(report).toContain('src')
     const firstCall = execSpy.mock.calls[0] as unknown as [unknown, string] | undefined
-    const firstScript = firstCall?.[1] ?? ''
-    expect(firstScript).toContain('.deployhub-last-swap')
+    expect(firstCall?.[1] ?? '').toContain('.deployhub-last-swap')
     execSpy.mockRestore()
+  })
+
+  it('reports nothing to roll back when restore exits 3', async () => {
+    const engine = minimalEngine()
+    vi.spyOn(engine as never as { execRemoteWithCode: () => Promise<unknown> }, 'execRemoteWithCode')
+      .mockResolvedValueOnce({
+        code: 3,
+        stderr: 'no previous version to restore\n',
+        stdout: ''
+      })
+      .mockResolvedValueOnce({ code: 0, stderr: '', stdout: '' })
+
+    const report = await (
+      engine as unknown as {
+        rollbackBackendWithReport: (
+          ssh: Client,
+          b: BackendItem,
+          rootFiles: readonly string[]
+        ) => Promise<string>
+      }
+    ).rollbackBackendWithReport(
+      fakeSsh,
+      {
+        local: 'api',
+        remotePath: '/var/www/app/api',
+        pm2: 'api',
+        sourceFolder: 'src'
+      },
+      ['package.json']
+    )
+
+    expect(report).toContain('nothing to roll back')
+    vi.restoreAllMocks()
   })
 })

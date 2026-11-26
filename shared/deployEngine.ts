@@ -237,7 +237,8 @@ export class DeployEngine {
 
     let restoreSummary: string
     if (code === BACKEND_RESTORE_EXIT_NO_PREVIOUS) {
-      restoreSummary = 'Rollback: no previous version to restore (.old missing).'
+      restoreSummary =
+        'Health check failed and there was nothing to roll back to (no .old backups to restore).'
     } else if (code !== 0) {
       restoreSummary = `Rollback script failed (exit ${code}).`
     } else if (restored.length) {
@@ -509,7 +510,7 @@ export class DeployEngine {
       ssh.sftp((err, sftp) => {
         if (err) return reject(err)
         const rs = createReadStream(localPath)
-        const ws = sftp.createWriteStream(remotePath)
+        const ws = sftp.createWriteStream(remotePath, { mode: 0o600 })
         ws.on('close', () => resolve())
         ws.on('error', reject)
         rs.on('error', reject)
