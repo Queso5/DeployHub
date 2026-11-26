@@ -84,6 +84,10 @@ export interface AppSettings {
   defaultUser?: string | null
   protectedPassphrase?: string | null
   lastProject?: string | null
+  /** Absolute path to DeployHub-Backups (main process only; set via folder picker). */
+  backupRoot?: string | null
+  /** Local versions to keep per project+target (1–20, default 3). */
+  backupKeep?: number
 }
 
 function stripJsonComments(text: string): string {

@@ -42,6 +42,11 @@ import {
   newDeployHistoryId,
   type DeployHistoryEntry
 } from '@shared/deployHistory'
+import {
+  mergeBackupSettingsFromDisk,
+  registerBackupIpcHandlers,
+  resolveProjectAndTargetSlugs
+} from './backups/registerIpc'
 
 let mainWindow: BrowserWindow | null = null
 let logAbort: AbortController | null = null
@@ -153,7 +158,7 @@ function prepareSettingsFromRenderer(incoming: AppSettings, existing: AppSetting
     }
     return { ...p, protectedPassphrase }
   })
-  return { ...incoming, projects }
+  return mergeBackupSettingsFromDisk({ ...incoming, projects }, existing)
 }
 
 function attachRendererContextMenu(contents: WebContents): void {
@@ -251,6 +256,10 @@ app.whenReady().then(() => {
   nativeTheme.themeSource = 'dark'
   installAppMenu()
   registerSshIpcHandlers(() => mainWindow, protectPassphrase, unprotectPassphrase)
+  registerBackupIpcHandlers(
+    () => mainWindow,
+    (projectId, targetId) => resolveProjectAndTargetSlugs(loadSettingsFromDisk(), projectId, targetId)
+  )
   createWindow()
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()

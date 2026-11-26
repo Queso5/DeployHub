@@ -23,7 +23,9 @@ export function loadSettingsFromDisk(): AppSettings {
         keyPath: raw.keyPath,
         defaultUser: raw.defaultUser,
         protectedPassphrase: raw.protectedPassphrase,
-        lastProject: raw.lastProject
+        lastProject: raw.lastProject,
+        backupRoot: raw.backupRoot ?? null,
+        backupKeep: raw.backupKeep
       }
       const migrated = migrateLegacyIfNeeded(settings)
       if (migrated) saveSettingsToDisk(settings)

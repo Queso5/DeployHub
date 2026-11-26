@@ -1,9 +1,25 @@
 import type { AppSettings, DeployConfig, SavedProject } from './types'
+import type { DeployHistoryEntry } from './deployHistory'
 import type { FolderDeploySelection } from './deployConfigGenerator'
+
+import type { BackupListItem } from './backupTypes'
 
 export type IpcChannels = {
   'settings:load': { request: void; response: AppSettings }
   'settings:save': { request: AppSettings; response: void }
+  'settings:pickBackupRoot': {
+    request: void
+    response: { ok: true; backupRoot: string } | { ok: false; error: string }
+  }
+  'backups:openRoot': { request: void; response: { ok: true } | { ok: false; error: string } }
+  'backups:list': {
+    request: { projectId: string; targetId: string }
+    response: BackupListItem[]
+  }
+  'backups:openFolder': {
+    request: { projectId: string; targetId: string; backupId: string }
+    response: { ok: true } | { ok: false; error: string }
+  }
   'safe:encrypt': { request: string; response: string | null }
   'safe:decrypt': { request: string | null | undefined; response: string }
 
@@ -54,6 +70,11 @@ export type IpcChannels = {
   }
 
   'config:template': { request: void; response: string }
+
+  'history:list': {
+    request: { projectId: string }
+    response: DeployHistoryEntry[]
+  }
 
   'sshKeys:list': { request: void; response: { keys: unknown[]; storePath: string } }
   'sshKeys:generate': {

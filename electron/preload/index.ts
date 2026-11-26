@@ -2,11 +2,14 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { AppSettings, DeployConfig, SavedProject } from '@shared/types'
 import type { FolderDeploySelection } from '@shared/deployConfigGenerator'
 import type { DeployLogEvent } from '@shared/ipc'
+import type { DeployHistoryEntry } from '@shared/deployHistory'
 
 const api = {
   settings: {
     load: (): Promise<AppSettings> => ipcRenderer.invoke('settings:load'),
     save: (s: AppSettings): Promise<void> => ipcRenderer.invoke('settings:save', s),
+    pickBackupRoot: (): Promise<{ ok: true; backupRoot: string } | { ok: false; error: string }> =>
+      ipcRenderer.invoke('settings:pickBackupRoot'),
     openInEditor: (): Promise<void> => ipcRenderer.invoke('settings:openInEditor'),
     knownHosts: () =>
       ipcRenderer.invoke('settings:knownHosts') as Promise<
@@ -56,6 +59,22 @@ const api = {
   node: {
     listVersions: (): Promise<string[]> => ipcRenderer.invoke('node:listVersions'),
     download: (version: string): Promise<string> => ipcRenderer.invoke('node:download', { version })
+  },
+  backups: {
+    openRoot: (): Promise<{ ok: true } | { ok: false; error: string }> =>
+      ipcRenderer.invoke('backups:openRoot'),
+    list: (projectId: string, targetId: string) =>
+      ipcRenderer.invoke('backups:list', { projectId, targetId }) as Promise<
+        import('@shared/backupTypes').BackupListItem[]
+      >,
+    openFolder: (projectId: string, targetId: string, backupId: string) =>
+      ipcRenderer.invoke('backups:openFolder', { projectId, targetId, backupId }) as Promise<
+        { ok: true } | { ok: false; error: string }
+      >
+  },
+  history: {
+    list: (projectId: string): Promise<DeployHistoryEntry[]> =>
+      ipcRenderer.invoke('history:list', { projectId })
   },
   config: {
     analyzeFolders: (projectPath: string) =>
