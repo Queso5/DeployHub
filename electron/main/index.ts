@@ -67,7 +67,7 @@ import {
 } from '@shared/projectEnvironments'
 import { relativeConfigPathInProject, resolveConfigPathInProject } from './envConfigPaths'
 import { initAutoUpdate } from './autoUpdate'
-import { attachSplashGatedMainReveal, showSplashWindow } from './splash'
+import { attachSplashGatedMainReveal, dismissSplashWindow, showSplashWindow } from './splash'
 
 let mainWindow: BrowserWindow | null = null
 let launchSplashShown = false
@@ -328,6 +328,7 @@ if (!gotSingleInstanceLock) {
   app.quit()
 } else {
   app.on('second-instance', () => {
+    dismissSplashWindow()
     focusMainWindow()
   })
 

@@ -1,6 +1,7 @@
 import { BrowserWindow, app } from 'electron'
 import { existsSync } from 'fs'
 import { join } from 'path'
+import { pathToFileURL } from 'node:url'
 
 /** Matches rocket-splash.svg: 0.2s delay + 2.6s launch animation (+ small buffer). */
 const SPLASH_ANIMATION_MS = 2900
@@ -40,7 +41,7 @@ export function showSplashWindow(): void {
     ...(existsSync(icon) ? { icon } : {}),
     webPreferences: {
       contextIsolation: true,
-      sandbox: true
+      sandbox: false
     }
   })
 
@@ -49,6 +50,19 @@ export function showSplashWindow(): void {
   splashWindow.once('ready-to-show', () => {
     splashWindow?.show()
   })
+  splashWindow.webContents.once('did-finish-load', () => {
+    const svg = join(resourcesDir(), 'rocket-splash.svg')
+    if (!existsSync(svg)) return
+    const src = pathToFileURL(svg).href
+    void splashWindow?.webContents.executeJavaScript(
+      `document.querySelector('.splash-art img')?.setAttribute('src', ${JSON.stringify(src)})`,
+      true
+    )
+  })
+}
+
+export function dismissSplashWindow(): void {
+  destroySplashWindow()
 }
 
 function destroySplashWindow(): void {
@@ -80,12 +94,38 @@ function afterSplashAnimation(reveal: () => void): void {
 }
 
 export function attachSplashGatedMainReveal(main: BrowserWindow, reveal: () => void): void {
+  let settled = false
+
   const finish = (): void => {
+    if (settled) return
+    if (main.isDestroyed()) return
+    settled = true
     afterSplashAnimation(reveal)
   }
-  main.once('ready-to-show', finish)
-  main.webContents.once('did-fail-load', () => {
+
+  const failOpen = (): void => {
+    if (settled) return
+    settled = true
     destroySplashWindow()
     reveal()
+  }
+
+  main.once('ready-to-show', finish)
+
+  main.webContents.once('did-finish-load', () => {
+    if (!main.isVisible() && !main.isDestroyed()) finish()
+  })
+
+  main.webContents.once('did-fail-load', failOpen)
+
+  const fallback = setTimeout(() => {
+    if (!settled) {
+      console.warn('[DeployHub] main window reveal fallback (splash)')
+      finish()
+    }
+  }, 12000)
+
+  main.once('show', () => {
+    clearTimeout(fallback)
   })
 }

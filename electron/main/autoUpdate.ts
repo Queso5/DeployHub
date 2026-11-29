@@ -7,6 +7,7 @@ declare const __DEPLOYHUB_GH_UPDATE_TOKEN__: string
 let enabled = false
 let checking = false
 let manualCheckPending = false
+let lastCheckBackground = false
 let startupCheckDone = false
 let getWin: () => BrowserWindow | null = () => null
 let isDeployBusy: () => boolean = () => false
@@ -57,18 +58,26 @@ function sendState(payload: UpdateStateEvent): void {
   getWin()?.webContents.send('update:state', payload)
 }
 
-async function runCheck(): Promise<{ ok: true } | { ok: false; error: string }> {
+async function runCheck(options?: {
+  background?: boolean
+}): Promise<{ ok: true } | { ok: false; error: string }> {
   if (!enabled) return { ok: false, error: 'Auto-update is not available in this build.' }
   if (checking) return { ok: false, error: 'An update check is already in progress.' }
+  const background = options?.background ?? false
+  lastCheckBackground = background
   checking = true
-  sendState({ phase: 'checking' })
+  if (!background) sendState({ phase: 'checking' })
   try {
     await autoUpdater.checkForUpdates()
     return { ok: true }
   } catch (err) {
     checking = false
     const message = formatUpdateError(err)
-    sendState({ phase: 'error', message })
+    if (background) {
+      console.warn('[DeployHub] background update check failed:', message)
+    } else {
+      sendState({ phase: 'error', message })
+    }
     return { ok: false, error: message }
   }
 }
@@ -79,7 +88,7 @@ function waitForDeployIdleThenCheck(): void {
       setTimeout(attempt, 5000)
       return
     }
-    void runCheck()
+    void runCheck({ background: true })
   }
   attempt()
 }
@@ -97,10 +106,10 @@ function scheduleStartupCheck(): void {
 
   if (win.webContents.isLoading()) {
     win.webContents.once('did-finish-load', () => {
-      setTimeout(start, 1500)
+      setTimeout(start, 4000)
     })
   } else {
-    setTimeout(start, 1500)
+    setTimeout(start, 4000)
   }
 }
 
@@ -170,8 +179,13 @@ export function initAutoUpdate(
 
   autoUpdater.on('error', (err) => {
     checking = false
+    const message = formatUpdateError(err)
+    if (lastCheckBackground && !manualCheckPending) {
+      console.warn('[DeployHub] background update check failed:', message)
+    } else {
+      sendState({ phase: 'error', message })
+    }
     manualCheckPending = false
-    sendState({ phase: 'error', message: formatUpdateError(err) })
   })
 
   ipcMain.handle('update:getVersion', () => app.getVersion())
