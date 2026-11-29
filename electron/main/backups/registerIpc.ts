@@ -7,11 +7,13 @@ import { resolveBackupVersionDir } from './paths'
 import { projectSlug, targetSlug } from './slugs'
 import { backupsListRequestSchema, backupsOpenFolderRequestSchema, parseBackupKeep } from './ipcSchemas'
 import { effectiveProjectName } from '@shared/models'
+import { findEnvironment, resolveEnvBackupSegment } from '@shared/projectEnvironments'
 
 type SlugResolver = (
   projectId: string,
+  environmentId: string,
   targetId: string
-) => { projectSlug: string; targetSlug: string; error?: string }
+) => { projectSlug: string; envSegment: string; targetSlug: string; error?: string }
 
 export function registerBackupIpcHandlers(
   getWindow: () => BrowserWindow | null,
@@ -46,9 +48,9 @@ export function registerBackupIpcHandlers(
     const settings = loadSettingsFromDisk()
     const root = settings.backupRoot?.trim()
     if (!root) return []
-    const slugs = resolveSlugs(req.projectId, req.targetId)
+    const slugs = resolveSlugs(req.projectId, req.environmentId, req.targetId)
     if (slugs.error) return []
-    return listBackupsForTarget(root, slugs.projectSlug, slugs.targetSlug)
+    return listBackupsForTarget(root, slugs.projectSlug, slugs.envSegment, slugs.targetSlug)
   })
 
   ipcMain.handle('backups:openFolder', (_e, raw: unknown) => {
@@ -56,9 +58,9 @@ export function registerBackupIpcHandlers(
     const settings = loadSettingsFromDisk()
     const root = settings.backupRoot?.trim()
     if (!root) return { ok: false as const, error: 'Backups folder is not configured.' }
-    const slugs = resolveSlugs(req.projectId, req.targetId)
+    const slugs = resolveSlugs(req.projectId, req.environmentId, req.targetId)
     if (slugs.error) return { ok: false as const, error: slugs.error }
-    const dir = resolveBackupVersionDir(root, slugs.projectSlug, slugs.targetSlug, req.backupId)
+    const dir = resolveBackupVersionDir(root, slugs.projectSlug, slugs.envSegment, slugs.targetSlug, req.backupId)
     const err = shell.openPath(dir)
     if (err) return { ok: false as const, error: err }
     return { ok: true as const }
@@ -68,13 +70,16 @@ export function registerBackupIpcHandlers(
 export function resolveProjectAndTargetSlugs(
   settings: AppSettings,
   projectId: string,
+  environmentId: string,
   targetId: string
-): { projectSlug: string; targetSlug: string; error?: string } {
+): { projectSlug: string; envSegment: string; targetSlug: string; error?: string } {
   const project = settings.projects.find((p) => p.id === projectId)
-  if (!project) return { projectSlug: '', targetSlug: '', error: 'Unknown project.' }
+  if (!project) return { projectSlug: '', envSegment: '', targetSlug: '', error: 'Unknown project.' }
   const pSlug = projectSlug(project.id, effectiveProjectName(project))
+  const env = findEnvironment(project, environmentId) ?? project.environments?.[0]
+  const eSegment = env ? resolveEnvBackupSegment(env) : environmentId.slice(0, 8) || 'default'
   const tSlug = targetSlug(targetId, targetId)
-  return { projectSlug: pSlug, targetSlug: tSlug }
+  return { projectSlug: pSlug, envSegment: eSegment, targetSlug: tSlug }
 }
 
 export function mergeBackupSettingsFromDisk(incoming: AppSettings, existing: AppSettings): AppSettings {

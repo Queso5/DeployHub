@@ -79,8 +79,8 @@ describe('backups module', () => {
 
   it('path safety rejects traversal backup ids', () => {
     const root = mkdtempSync(join(tmpdir(), 'dh-bk-root-'))
-    expect(() => resolveBackupVersionDir(root, 'proj', 'tgt', '../evil')).toThrow(/Invalid backup id/)
-    expect(() => resolveBackupVersionDir(root, '../p', 'tgt', '20250101-000000')).toThrow(/Invalid slug/)
+    expect(() => resolveBackupVersionDir(root, 'proj', 'default-test', 'tgt', '../evil')).toThrow(/Invalid backup id/)
+    expect(() => resolveBackupVersionDir(root, '../p', 'default-test', 'tgt', '20250101-000000')).toThrow(/Invalid slug/)
     rmSync(root, { recursive: true, force: true })
   })
 
@@ -90,7 +90,7 @@ describe('backups module', () => {
     const outside = mkdtempSync(join(tmpdir(), 'dh-bk-out-'))
     try {
       symlinkSync(outside, join(root, 'escape'))
-      expect(() => resolveBackupVersionDir(root, 'escape', 'tgt', '20250101-000000')).toThrow(/escapes/)
+      expect(() => resolveBackupVersionDir(root, 'escape', 'default-test', 'tgt', '20250101-000000')).toThrow(/escapes/)
     } finally {
       rmSync(root, { recursive: true, force: true })
       rmSync(outside, { recursive: true, force: true })
@@ -117,11 +117,13 @@ describe('backups module', () => {
     const tgz = join(work, 'b.tgz')
     const body = await packTgz(remote, tgz, 'src')
     const pSlug = projectSlug('proj-1', 'My App')
+    const eSlug = 'default-test'
     const tSlug = targetSlug('tgt-1', 'backend')
     const remoteExec = fakeRemote(body)
     const res = await createBackup({
       backupsRoot: root,
       projectSlug: pSlug,
+      envSegment: eSlug,
       targetSlug: tSlug,
       projectId: 'proj-1',
       targetId: 'tgt-1',
@@ -134,11 +136,11 @@ describe('backups module', () => {
     })
     expect(res.ok && !res.skipped).toBe(true)
     if (res.ok && !res.skipped) {
-      expect(existsSync(join(root, pSlug, tSlug, res.backupId, 'backup.tgz'))).toBe(true)
-      const meta = JSON.parse(readFileSync(join(root, pSlug, tSlug, res.backupId, 'meta.json'), 'utf8'))
+      expect(existsSync(join(root, pSlug, eSlug, tSlug, res.backupId, 'backup.tgz'))).toBe(true)
+      const meta = JSON.parse(readFileSync(join(root, pSlug, eSlug, tSlug, res.backupId, 'meta.json'), 'utf8'))
       expect(meta.sha256).toBe(res.sha256)
       expect(meta.verified).toBe(true)
-      const listed = listBackupsForTarget(root, pSlug, tSlug)
+      const listed = listBackupsForTarget(root, pSlug, eSlug, tSlug)
       expect(listed.some((x) => x.backupId === res.backupId && x.verified)).toBe(true)
     }
     rmSync(work, { recursive: true, force: true })
@@ -149,11 +151,13 @@ describe('backups module', () => {
     const root = join(work, 'backups')
     const body = Buffer.from([0x1f, 0x8b, 0x08, 0x00])
     const pSlug = projectSlug('p', 'p')
+    const eSlug = 'default-test'
     const tSlug = targetSlug('t', 't')
     await expect(
       createBackup({
         backupsRoot: root,
         projectSlug: pSlug,
+        envSegment: eSlug,
         targetSlug: tSlug,
         projectId: 'p',
         targetId: 't',
@@ -165,7 +169,7 @@ describe('backups module', () => {
         remote: fakeRemote(body)
       })
     ).rejects.toThrow()
-    const targetDir = join(root, pSlug, tSlug)
+    const targetDir = join(root, pSlug, eSlug, tSlug)
     if (existsSync(targetDir)) {
       expect(readdirSafe(targetDir).some((n) => n.endsWith('.partial'))).toBe(false)
     }
@@ -179,6 +183,7 @@ describe('backups module', () => {
       createBackup({
         backupsRoot: root,
         projectSlug: projectSlug('p', 'p'),
+        envSegment: 'default-test',
         targetSlug: targetSlug('t', 't'),
         projectId: 'p',
         targetId: 't',
@@ -201,6 +206,7 @@ describe('backups module', () => {
       createBackup({
         backupsRoot: root,
         projectSlug: projectSlug('p', 'p'),
+        envSegment: 'default-test',
         targetSlug: targetSlug('t', 't'),
         projectId: 'p',
         targetId: 't',
@@ -224,6 +230,7 @@ describe('backups module', () => {
     const res = await createBackup({
       backupsRoot: join(work, 'bk'),
       projectSlug: projectSlug('p', 'p'),
+      envSegment: 'default-test',
       targetSlug: targetSlug('t', 't'),
       projectId: 'p',
       targetId: 't',
@@ -242,14 +249,15 @@ describe('backups module', () => {
     const work = mkdtempSync(join(tmpdir(), 'dh-bk-prune-'))
     const root = join(work, 'bk')
     const pSlug = projectSlug('p', 'p')
+    const eSlug = 'default-test'
     const tSlug = targetSlug('t', 't')
-    const targetDir = join(root, pSlug, tSlug)
+    const targetDir = join(root, pSlug, eSlug, tSlug)
     for (const id of ['20250101-000000', '20250102-000000', '20250103-000000', '20250104-000000']) {
       const d = join(targetDir, id)
       mkdirSync(d, { recursive: true })
       writeFileSync(join(d, 'meta.json'), '{}')
     }
-    const deleted = await pruneBackupsIo(root, pSlug, tSlug, 3, '20250104-000000', 'p', 't')
+    const deleted = await pruneBackupsIo(root, pSlug, eSlug, tSlug, 3, '20250104-000000', 'p', 't')
     expect(deleted).toEqual(['20250101-000000'])
     expect(existsSync(join(targetDir, '20250104-000000'))).toBe(true)
     rmSync(work, { recursive: true, force: true })
@@ -277,6 +285,7 @@ describe('backups module', () => {
     const res = await createBackup({
       backupsRoot: join(work, 'bk'),
       projectSlug: projectSlug('p', 'p'),
+      envSegment: 'default-test',
       targetSlug: targetSlug('t', 't'),
       projectId: 'p',
       targetId: 't',
@@ -299,6 +308,7 @@ describe('backups module', () => {
       createBackup({
         backupsRoot: join(work, 'bk'),
         projectSlug: projectSlug('p', 'p'),
+        envSegment: 'default-test',
         targetSlug: targetSlug('t', 't'),
         projectId: 'p',
         targetId: 't',
@@ -322,6 +332,7 @@ describe('backups module', () => {
     const res = await createBackup({
       backupsRoot: join(work, 'bk'),
       projectSlug: projectSlug('p', 'p'),
+      envSegment: 'default-test',
       targetSlug: targetSlug('t', 't'),
       projectId: 'p',
       targetId: 't',
@@ -347,6 +358,7 @@ describe('backups module', () => {
     const res = await createBackup({
       backupsRoot: join(work, 'bk'),
       projectSlug: projectSlug('p', 'p'),
+      envSegment: 'default-test',
       targetSlug: targetSlug('t', 't'),
       projectId: 'p',
       targetId: 't',

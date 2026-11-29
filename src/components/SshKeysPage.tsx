@@ -6,6 +6,7 @@ import { Spinner } from './Spinner'
 import { SshKeyDetail } from './SshKeyDetail'
 import type { KeyRow } from './sshKeyTypes'
 import { DetailEmpty, DetailPane, ListPane, ListRow, SplitView } from './SplitView'
+import { LIST_PANE_MAX, LIST_PANE_MIN } from './ManualResizeCol'
 import { EXIT_DUR_FAST_MS, useDelayedUnmount } from '../useDelayedUnmount'
 
 type TestResult = {
@@ -33,27 +34,39 @@ function keySubtitle(k: KeyRow): string {
 
 type SshKeysPageProps = {
   onLog: (line: string) => void
-  listWidth: number
+  /** Nested inside Settings detail pane (no bottom nav / output). */
+  embedded?: boolean
+  listWidth?: number
   sidebarNav?: ReactNode
   output?: ReactNode
   outputStyle?: CSSProperties
   layoutResizing?: boolean
-  onListWidthChange: (w: number) => void
+  onListWidthChange?: (w: number) => void
   onResizing?: (active: boolean) => void
   onListWidthCommit?: (w: number) => void
 }
 
+const EMBED_LIST_DEFAULT = 220
+
 export function SshKeysPage({
   onLog,
-  listWidth,
+  embedded = false,
+  listWidth: listWidthProp,
   sidebarNav,
   output,
   outputStyle,
-  layoutResizing,
-  onListWidthChange,
-  onResizing,
+  layoutResizing: layoutResizingProp,
+  onListWidthChange: onListWidthChangeProp,
+  onResizing: onResizingProp,
   onListWidthCommit
 }: SshKeysPageProps) {
+  const [embedListWidth, setEmbedListWidth] = useState(EMBED_LIST_DEFAULT)
+  const [embedResizing, setEmbedResizing] = useState(false)
+
+  const listWidth = embedded ? embedListWidth : (listWidthProp ?? EMBED_LIST_DEFAULT)
+  const layoutResizing = embedded ? embedResizing : (layoutResizingProp ?? false)
+  const onListWidthChange = embedded ? setEmbedListWidth : onListWidthChangeProp
+  const onResizing = embedded ? setEmbedResizing : onResizingProp
   const [keys, setKeys] = useState<KeyRow[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [generateOpen, setGenerateOpen] = useState(false)
@@ -123,17 +136,20 @@ export function SshKeysPage({
     testModalPayloadRef.current = { keyId: selected.id, keyName: selected.name }
   }
 
-  return (
-    <>
+  const split = (
       <SplitView
         listWidth={listWidth}
-        sidebarNav={sidebarNav}
-        output={output}
-        outputStyle={outputStyle}
+        sidebarNav={embedded ? undefined : sidebarNav}
+        output={embedded ? undefined : output}
+        outputStyle={embedded ? undefined : outputStyle}
         layoutResizing={layoutResizing}
-        onListWidthChange={onListWidthChange}
+        onListWidthChange={onListWidthChange ?? (() => {})}
         onResizing={onResizing}
-        onListWidthCommit={onListWidthCommit}
+        onListWidthCommit={
+          embedded
+            ? (w) => setEmbedListWidth(Math.min(LIST_PANE_MAX, Math.max(LIST_PANE_MIN, w)))
+            : onListWidthCommit
+        }
         list={
           <ListPane
             ariaLabel="SSH keys"
@@ -190,7 +206,6 @@ export function SshKeysPage({
                 publicKeyFieldId={detailPubId}
                 onTest={openTestModal}
                 onDelete={deleteSelected}
-                onLog={onLog}
               />
             ) : keys.length === 0 ? (
               <DetailEmpty>
@@ -215,6 +230,11 @@ export function SshKeysPage({
           </DetailPane>
         }
       />
+  )
+
+  return (
+    <>
+      {embedded ? <div className="settings-ssh-embedded">{split}</div> : split}
 
       {generateMounted && (
         <GenerateKeyModal
@@ -329,10 +349,17 @@ function GenerateKeyModal({
             </label>
             <label htmlFor={idAlgorithm}>
               Algorithm
-              <select id={idAlgorithm} value={algorithm} onChange={(e) => setAlgorithm(e.target.value as SshKeyAlgorithm)}>
-                <option value="ed25519">Ed25519 (recommended)</option>
-                <option value="rsa4096">RSA 4096-bit</option>
-              </select>
+              <div className="field-chevron-wrap">
+                <select
+                  id={idAlgorithm}
+                  className="field"
+                  value={algorithm}
+                  onChange={(e) => setAlgorithm(e.target.value as SshKeyAlgorithm)}
+                >
+                  <option value="ed25519">Ed25519 (recommended)</option>
+                  <option value="rsa4096">RSA 4096-bit</option>
+                </select>
+              </div>
             </label>
             <label htmlFor={idComment}>
               Comment (optional)

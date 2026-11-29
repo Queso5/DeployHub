@@ -2,19 +2,31 @@ import { useState } from 'react'
 import type { FolderDeploySelection } from '@shared/deployConfigGenerator'
 import { Modal, ModalActions } from './Modal'
 
+export type ConfigWizardResult = { savedPath: string | null; generatedJson?: string }
+
 type Props = {
   projectName: string
+  envName?: string
+  projectPath: string
+  /** Omit for bootstrap (folders before first environment). */
+  configRelPath?: string
   folders: string[]
   suggestions: Record<string, boolean>
+  /** Folders first, then environment setup — do not write config until env name is chosen. */
+  bootstrap?: boolean
   closing?: boolean
   onClose: () => void
-  onCreated: (savedPath: string | null) => void
+  onCreated: (result: ConfigWizardResult) => void
 }
 
 export function ConfigWizardModal({
   projectName,
+  envName,
+  projectPath,
+  configRelPath,
   folders,
   suggestions,
+  bootstrap = false,
   closing,
   onClose,
   onCreated
@@ -28,21 +40,41 @@ export function ConfigWizardModal({
   )
 
   const create = async () => {
-    const selections: FolderDeploySelection[] = rows
+    const selections: FolderDeploySelection[] = rows.filter((r) => r.included)
     if (!selections.length) {
       onClose()
       return
     }
     const json = await window.deployHub.config.generate(selections)
-    const path = await window.deployHub.dialog.saveJson('deploy.config.json', json)
-    onCreated(path)
+    if (bootstrap) {
+      onCreated({ savedPath: null, generatedJson: json })
+      return
+    }
+    if (!configRelPath) {
+      onCreated({ savedPath: null })
+      onClose()
+      return
+    }
+    const write = await window.deployHub.env.writeConfig(projectPath, configRelPath, json)
+    if (!write.ok) {
+      onCreated({ savedPath: null })
+      onClose()
+      return
+    }
+    onCreated({ savedPath: `${projectPath}/${configRelPath}` })
     onClose()
   }
 
+  const fileLabel = configRelPath?.split(/[/\\]/).pop() ?? configRelPath
+  const title = bootstrap
+    ? `Select deploy folders — ${projectName}`
+    : `Set up ${fileLabel}${envName ? ` — ${envName}` : ''}`
   return (
-    <Modal title={`Set up deploy.config.json — ${projectName}`} onClose={onClose} closing={closing}>
+    <Modal title={title} onClose={onClose} closing={closing}>
       <p className="text-muted text-sm">
-        Select folders to include and mark each as Frontend or Backend. Edit host, remotePath, and pm2 names after saving.
+        {bootstrap
+          ? 'Choose which subfolders to deploy. You will name the environment and config file in the next step.'
+          : 'Select folders to include and mark each as Frontend or Backend. Skip keeps your current config file. Edit host, remotePath, and pm2 names in the JSON after saving.'}
       </p>
       <div className="stack wizard-rows">
         {rows.map((row, i) => (
@@ -57,18 +89,20 @@ export function ConfigWizardModal({
               }}
             />
             <span>{row.folderName}</span>
-            <select
-              className="field"
-              value={row.isFrontend ? 'fe' : 'be'}
-              onChange={(e) => {
-                const next = [...rows]
-                next[i] = { ...row, isFrontend: e.target.value === 'fe' }
-                setRows(next)
-              }}
-            >
-              <option value="fe">Frontend</option>
-              <option value="be">Backend</option>
-            </select>
+            <div className="field-chevron-wrap">
+              <select
+                className="field"
+                value={row.isFrontend ? 'fe' : 'be'}
+                onChange={(e) => {
+                  const next = [...rows]
+                  next[i] = { ...row, isFrontend: e.target.value === 'fe' }
+                  setRows(next)
+                }}
+              >
+                <option value="fe">Frontend</option>
+                <option value="be">Backend</option>
+              </select>
+            </div>
           </div>
         ))}
       </div>
@@ -77,7 +111,7 @@ export function ConfigWizardModal({
           Skip
         </button>
         <button type="button" className="btn btn-primary" onClick={create}>
-          Create config
+          {bootstrap ? 'Continue' : 'Create config'}
         </button>
       </ModalActions>
     </Modal>

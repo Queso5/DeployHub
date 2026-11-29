@@ -3,31 +3,35 @@ import {
   BrowserWindow,
   ipcMain,
   dialog,
+  type IpcMainInvokeEvent,
   safeStorage,
   nativeTheme,
   Menu
 } from 'electron'
 import type { MenuItemConstructorOptions, WebContents } from 'electron'
-import { join } from 'path'
-import { existsSync } from 'fs'
+import { dirname, join, resolve } from 'path'
+import { existsSync, mkdirSync, readdirSync } from 'fs'
 import { readFile, writeFile } from 'fs/promises'
 import type { AppSettings, SavedProject, DeployConfig } from '@shared/models'
 import { parseDeployConfigJson } from '@shared/models'
-import { loadSettingsFromDisk, saveSettingsToDisk } from '@shared/settingsStore'
+import { loadSettingsFromDisk, saveSettingsToDisk, settingsFilePath } from '@shared/settingsStore'
 import { formatFingerprintOpenSsh } from '@shared/hostKey'
 import { getBranches, isDirty, checkoutAndPull } from '@shared/gitService'
+import { killActiveDeployChildProcess } from '@shared/processRunner'
 import {
   downloadAndInstallNode,
   listInstalledVersions,
-  describeSelection,
-  getBinDirectory
+  detectSystemNodeVersion,
+  ensureNodeForBuild
 } from '@shared/nodeRuntime'
+import { describeSelection } from '@shared/nodeLabels'
 import { DeployEngine } from '@shared/deployEngine'
 import { deployFailedStageFromError } from '@shared/deployStage'
 import { listCandidateFolders, suggestIsFrontend } from '@shared/projectFolderAnalyzer'
 import { generateDeployConfig, type FolderDeploySelection } from '@shared/deployConfigGenerator'
 import { effectiveProjectName } from '@shared/models'
 import { registerSshIpcHandlers, sanitizeSshKeysForRenderer } from './sshIpc'
+import { attachZoomShortcuts } from './zoomShortcuts'
 import { installAppMenu, openSettingsJsonInEditor } from './appMenu'
 import { resolveProjectKeyPath, resolveProjectPassphrase } from '@shared/projectKeys'
 import {
@@ -36,6 +40,11 @@ import {
   setNativeNotificationIcon,
   type DeployStageLabel
 } from './nativeNotify'
+import {
+  formatDeployEmailLogLine,
+  sendDeploySuccessNotification,
+  type DeploySuccessEmailPayload
+} from '@shared/deploySuccessEmail'
 import {
   appendDeployHistory,
   listDeployHistory,
@@ -49,8 +58,26 @@ import {
 } from './backups/registerIpc'
 import { buildDeployRunServices } from './buildDeployRunServices'
 import { effectiveBackupEnabled } from '@shared/deployBackupConfig'
+import {
+  displayNameFromConfigFile,
+  findEnvironment,
+  isDeployConfigCandidate,
+  requireEnvironment,
+  resolveEnvUser
+} from '@shared/projectEnvironments'
+import { relativeConfigPathInProject, resolveConfigPathInProject } from './envConfigPaths'
+import { initAutoUpdate } from './autoUpdate'
+import { attachSplashGatedMainReveal, showSplashWindow } from './splash'
 
 let mainWindow: BrowserWindow | null = null
+let launchSplashShown = false
+
+function dialogParentFromInvoke(event: IpcMainInvokeEvent): BrowserWindow | undefined {
+  const fromSender = BrowserWindow.fromWebContents(event.sender)
+  if (fromSender && !fromSender.isDestroyed()) return fromSender
+  if (mainWindow && !mainWindow.isDestroyed()) return mainWindow
+  return undefined
+}
 let logAbort: AbortController | null = null
 let deployRunAbort: AbortController | null = null
 let deployRunBusy = false
@@ -140,13 +167,20 @@ function unprotectPassphrase(stored: string | null | undefined): string {
 
 function sanitizeSettingsForRenderer(settings: AppSettings): AppSettings {
   const base = sanitizeSshKeysForRenderer(settings)
+  const smtp = base.smtp
+    ? {
+        ...base.smtp,
+        protectedPassword: base.smtp.protectedPassword ? '***' : null
+      }
+    : undefined
   return {
     ...base,
     projects: base.projects.map((p) => ({
       ...p,
       protectedPassphrase: p.protectedPassphrase ? '***' : null
     })),
-    protectedPassphrase: base.protectedPassphrase ? '***' : null
+    protectedPassphrase: base.protectedPassphrase ? '***' : null,
+    smtp
   }
 }
 
@@ -161,7 +195,19 @@ function prepareSettingsFromRenderer(incoming: AppSettings, existing: AppSetting
     }
     return { ...p, protectedPassphrase }
   })
-  return mergeBackupSettingsFromDisk({ ...incoming, projects }, existing)
+
+  let smtp = incoming.smtp
+  if (smtp) {
+    const prevSmtp = existing.smtp
+    let protectedPassword = prevSmtp?.protectedPassword ?? null
+    const pwd = smtp.protectedPassword
+    if (pwd && pwd !== '***') {
+      protectedPassword = protectPassphrase(pwd)
+    }
+    smtp = { ...smtp, protectedPassword }
+  }
+
+  return mergeBackupSettingsFromDisk({ ...incoming, projects, smtp }, existing)
 }
 
 function attachRendererContextMenu(contents: WebContents): void {
@@ -230,7 +276,7 @@ function createWindow(): void {
     )
   })
 
-  mainWindow.once('ready-to-show', () => {
+  attachSplashGatedMainReveal(mainWindow, () => {
     const win = mainWindow
     if (!win) return
     win.show()
@@ -249,12 +295,22 @@ function createWindow(): void {
   })
 
   attachRendererContextMenu(mainWindow.webContents)
+  attachZoomShortcuts(mainWindow.webContents)
+  if (useTitleBarOverlay || useHiddenInsetTitleBar) {
+    mainWindow.webContents.on('zoom-changed', () => {
+      const win = mainWindow
+      if (!win) return
+      if (useTitleBarOverlay) void applyScaledTitleBarOverlay(win)
+      else void applyDarwinTitleBarHeight(win)
+    })
+  }
 
   if (process.env.ELECTRON_RENDERER_URL) {
     mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL)
   } else {
     mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
   }
+
 }
 
 function focusMainWindow(): void {
@@ -285,9 +341,14 @@ if (!gotSingleInstanceLock) {
     registerSshIpcHandlers(() => mainWindow, protectPassphrase, unprotectPassphrase)
     registerBackupIpcHandlers(
       () => mainWindow,
-      (projectId, targetId) => resolveProjectAndTargetSlugs(loadSettingsFromDisk(), projectId, targetId)
+      (projectId, environmentId, targetId) => resolveProjectAndTargetSlugs(loadSettingsFromDisk(), projectId, environmentId, targetId)
     )
+    if (!launchSplashShown) {
+      showSplashWindow()
+      launchSplashShown = true
+    }
     createWindow()
+    initAutoUpdate(() => mainWindow, { isDeployBusy: () => deployRunBusy })
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow()
     })
@@ -327,6 +388,8 @@ ipcMain.handle('settings:load', () => {
   const s = loadSettingsFromDisk()
   return sanitizeSettingsForRenderer(s)
 })
+
+ipcMain.handle('settings:filePath', () => settingsFilePath())
 
 ipcMain.handle('settings:save', (_e, incoming: AppSettings) => {
   const existing = loadSettingsFromDisk()
@@ -376,25 +439,33 @@ ipcMain.handle('git:dirty', async (_e, { projectPath }: { projectPath: string })
   isDirty(projectPath)
 )
 
-ipcMain.handle('deploy:configExists', async (_e, { projectPath }: { projectPath: string }) => {
-  try {
-    const cfgPath = join(projectPath, 'deploy.config.json')
-    const text = await readFile(cfgPath, 'utf8')
-    const cfg = parseDeployConfigJson(text)
-    if (!cfg.host) throw new Error('deploy.config.json is empty.')
-    return {
-      ok: true,
-      config: cfg,
-      summary: `${cfg.frontends.length} frontend(s), ${cfg.backends.length} backend(s) → ${cfg.host}`
+ipcMain.handle(
+  'deploy:configExists',
+  async (_e, { projectPath, configRelPath }: { projectPath: string; configRelPath?: string }) => {
+    try {
+      const cfgPath = configRelPath
+        ? join(projectPath, configRelPath)
+        : join(projectPath, 'deploy.config.json')
+      const text = await readFile(cfgPath, 'utf8')
+      const cfg = parseDeployConfigJson(text)
+      if (!cfg.host) throw new Error('deploy.config.json is empty.')
+      return {
+        ok: true,
+        config: cfg,
+        summary: `${cfg.frontends.length} frontend(s), ${cfg.backends.length} backend(s) → ${cfg.host}`
+      }
+    } catch (ex) {
+      const err = ex as NodeJS.ErrnoException
+      if (err.code === 'ENOENT') return { ok: false, error: 'No deploy.config.json' }
+      return { ok: false, error: (ex as Error).message }
     }
-  } catch (ex) {
-    const err = ex as NodeJS.ErrnoException
-    if (err.code === 'ENOENT') return { ok: false, error: 'No deploy.config.json' }
-    return { ok: false, error: (ex as Error).message }
   }
-})
+)
 
-ipcMain.handle('node:listVersions', () => listInstalledVersions())
+ipcMain.handle('node:listVersions', () => ({
+  versions: listInstalledVersions(),
+  pathVersion: detectSystemNodeVersion()
+}))
 
 ipcMain.handle('node:download', async (_e, { version }: { version: string }) => {
   const ver = await downloadAndInstallNode(version, sendLog)
@@ -429,10 +500,154 @@ ipcMain.handle('config:template', async () => {
   }
 })
 
+ipcMain.handle(
+  'env:copyConfig',
+  async (
+    _e,
+    args: { projectPath: string; sourceRelPath: string; destRelPath: string }
+  ) => {
+    try {
+      const { projectPath, sourceRelPath, destRelPath } = args
+      const sourcePath = resolveConfigPathInProject(projectPath, sourceRelPath)
+      const text = await readFile(sourcePath, 'utf8')
+      const cfg = parseDeployConfigJson(text)
+      const { user: _drop, ...rest } = cfg
+      void _drop
+      const destPath = resolveConfigPathInProject(projectPath, destRelPath)
+      mkdirSync(dirname(destPath), { recursive: true })
+      await writeFile(destPath, JSON.stringify(rest, null, 2), 'utf8')
+      return { ok: true as const }
+    } catch (ex) {
+      const err = ex as NodeJS.ErrnoException
+      if (err.code === 'ENOENT') return { ok: false as const, error: 'Source deploy.config.json not found.' }
+      return { ok: false as const, error: (ex as Error).message }
+    }
+  }
+)
+
+ipcMain.handle(
+  'env:listConfigCandidates',
+  async (_e, args: { projectPath: string; excludeRelPaths?: string[] }) => {
+    const { projectPath, excludeRelPaths } = args
+    const exclude = new Set((excludeRelPaths ?? []).map((p) => p.replace(/\\/g, '/')))
+    try {
+      const root = resolve(projectPath.replace(/[/\\]+$/, ''))
+      const entries = readdirSync(root, { withFileTypes: true })
+      const out: { relPath: string; suggestedName: string }[] = []
+      for (const ent of entries) {
+        if (!ent.isFile()) continue
+        if (!isDeployConfigCandidate(ent.name)) continue
+        const relPath = ent.name
+        if (exclude.has(relPath)) continue
+        out.push({ relPath, suggestedName: displayNameFromConfigFile(relPath) })
+      }
+      out.sort((a, b) => a.relPath.localeCompare(b.relPath))
+      return out
+    } catch {
+      return []
+    }
+  }
+)
+
+ipcMain.handle(
+  'env:writeConfig',
+  async (_e, args: { projectPath: string; configRelPath: string; content: string }) => {
+    try {
+      const destPath = resolveConfigPathInProject(args.projectPath, args.configRelPath)
+      parseDeployConfigJson(args.content)
+      mkdirSync(dirname(destPath), { recursive: true })
+      await writeFile(destPath, args.content, 'utf8')
+      return { ok: true as const }
+    } catch (ex) {
+      return { ok: false as const, error: (ex as Error).message }
+    }
+  }
+)
+
+ipcMain.handle('dialog:openDeployConfig', async (_e, { projectPath }: { projectPath: string }) => {
+  const root = projectPath.trim()
+  if (!root) return null
+  const r = await dialog.showOpenDialog(mainWindow!, {
+    defaultPath: root,
+    properties: ['openFile'],
+    filters: [{ name: 'Deploy config', extensions: ['json'] }]
+  })
+  if (r.canceled || !r.filePaths[0]) return null
+  const rel = relativeConfigPathInProject(root, r.filePaths[0])
+  if (!rel || !isDeployConfigCandidate(rel.split('/').pop() ?? rel)) return null
+  return rel
+})
+
+ipcMain.handle(
+  'dialog:pickDeployConfig',
+  async (event, { projectPath }: { projectPath?: string }) => {
+    const parent = dialogParentFromInvoke(event)
+    const root = projectPath?.trim()
+    const r = parent
+      ? await dialog.showOpenDialog(parent, {
+          defaultPath: root || undefined,
+          properties: ['openFile'],
+          filters: [{ name: 'JSON', extensions: ['json'] }]
+        })
+      : await dialog.showOpenDialog({
+          defaultPath: root || undefined,
+          properties: ['openFile'],
+          filters: [{ name: 'JSON', extensions: ['json'] }]
+        })
+    if (r.canceled || !r.filePaths[0]) return null
+    const absolutePath = r.filePaths[0]
+    try {
+      const text = await readFile(absolutePath, 'utf8')
+      parseDeployConfigJson(text)
+    } catch (ex) {
+      return { error: (ex as Error).message }
+    }
+    const relPath = root ? relativeConfigPathInProject(root, absolutePath) : null
+    return { absolutePath, relPath }
+  }
+)
+
+ipcMain.handle('deploy:configFromFile', async (_e, { filePath }: { filePath: string }) => {
+  try {
+    const text = await readFile(filePath, 'utf8')
+    const cfg = parseDeployConfigJson(text)
+    if (!cfg.host) throw new Error('deploy.config.json is empty.')
+    return {
+      ok: true,
+      config: cfg,
+      summary: `${cfg.frontends.length} frontend(s), ${cfg.backends.length} backend(s) → ${cfg.host}`
+    }
+  } catch (ex) {
+    return { ok: false, error: (ex as Error).message }
+  }
+})
+
+ipcMain.handle(
+  'env:importConfigFromFile',
+  async (
+    _e,
+    args: { projectPath: string; sourceFilePath: string; destRelPath: string }
+  ) => {
+    try {
+      const text = await readFile(args.sourceFilePath, 'utf8')
+      const cfg = parseDeployConfigJson(text)
+      const { user: _drop, ...rest } = cfg
+      void _drop
+      const destPath = resolveConfigPathInProject(args.projectPath, args.destRelPath)
+      mkdirSync(dirname(destPath), { recursive: true })
+      await writeFile(destPath, JSON.stringify(rest, null, 2), 'utf8')
+      return { ok: true as const }
+    } catch (ex) {
+      return { ok: false as const, error: (ex as Error).message }
+    }
+  }
+)
+
 ipcMain.handle('deploy:stop', () => {
   logAbort?.abort()
   logAbort = null
   deployRunAbort?.abort()
+  killActiveDeployChildProcess()
 })
 
 ipcMain.handle('history:list', (_e, { projectId }: { projectId: string }) =>
@@ -448,20 +663,30 @@ ipcMain.handle(
       config: DeployConfig
       branch: string
       passphrase: string
+      environmentId: string
     }
   ) => {
     if (deployRunBusy) return { ok: false, error: 'Deploy already in progress' }
     if (logsStreamBusy) return { ok: false, error: 'Stop live logs before deploying' }
+    const settings = loadSettingsFromDisk()
+    const fullProject = settings.projects.find((p) => p.id === args.project.id) ?? args.project
+    let env: ReturnType<typeof requireEnvironment>
+    try {
+      env = requireEnvironment(fullProject, args.environmentId)
+    } catch (ex) {
+      return { ok: false, error: (ex as Error).message }
+    }
     deployRunBusy = true
     const runAbort = new AbortController()
     deployRunAbort = runAbort
-    const settings = loadSettingsFromDisk()
     const throwIfAborted = (): void => {
       if (runAbort.signal.aborted) throw new Error('Deploy cancelled by user.')
     }
-    const fullProject = settings.projects.find((p) => p.id === args.project.id) ?? args.project
     const displayName = effectiveProjectName(fullProject)
+    const envLabel = env ? ` / ${env.name}` : ''
     const startedAt = new Date().toISOString()
+    const buildNodeVer =
+      fullProject.buildNodeVersion?.trim() || settings.selectedNodeVersion?.trim() || null
     let stage: DeployStageLabel = 'Pre-check'
 
     const recordHistory = (status: DeployHistoryEntry['status'], error?: string) => {
@@ -473,9 +698,11 @@ ipcMain.handle(
         branch: args.branch,
         host: args.config.host,
         port: args.config.port,
-        nodeVersion: settings.selectedNodeVersion ?? null,
+        nodeVersion: buildNodeVer,
         error: error ?? null,
-        failedStage: status === 'failed' ? stage : null
+        failedStage: status === 'failed' ? stage : null,
+        environmentId: env?.id,
+        environmentName: env?.name
       })
     }
 
@@ -494,19 +721,26 @@ ipcMain.handle(
         )
       }
 
-      sendLog(`=== Deploy started (${displayName}) ${new Date().toLocaleTimeString()} ===`)
-      sendLog(`Node.js: ${describeSelection(settings.selectedNodeVersion)}`)
+      let nodeBin: string | null = null
+      if (args.config.frontends.length > 0) {
+        stage = 'Pre-check'
+        throwIfAborted()
+        nodeBin = ensureNodeForBuild(buildNodeVer)
+      }
 
-      const nodeBin = getBinDirectory(settings.selectedNodeVersion)
+      sendLog(`=== Deploy started (${displayName}${envLabel}) ${new Date().toLocaleTimeString()} ===`)
+      const pathNodeVer = detectSystemNodeVersion()
+      sendLog(`Node.js: ${describeSelection(buildNodeVer, pathNodeVer)}`)
 
       stage = 'Git sync'
       throwIfAborted()
-      await checkoutAndPull(fullProject.projectPath, args.branch, sendLog)
+      await checkoutAndPull(fullProject.projectPath, args.branch, sendLog, runAbort.signal)
       throwIfAborted()
 
+      const sshUser = resolveEnvUser(fullProject, env)
       const conn = {
         keyPath,
-        defaultUser: fullProject.defaultUser?.trim() || '',
+        defaultUser: sshUser,
         knownHosts: settings.knownHosts,
         onKnownHostsChanged: (hosts: Record<string, string>) => {
           settings.knownHosts = hosts
@@ -514,7 +748,7 @@ ipcMain.handle(
         }
       }
 
-      const deployServices = buildDeployRunServices(() => mainWindow, fullProject, args.config, sendLog)
+      const deployServices = buildDeployRunServices(() => mainWindow, fullProject, args.config, sendLog, env.id)
       const engine = new DeployEngine(
         fullProject.projectPath,
         args.config,
@@ -540,6 +774,27 @@ ipcMain.handle(
       sendLog('=== Deploy finished ✔ ===')
       recordHistory('success')
       notifyDeploySuccess(displayName)
+      const emailPayload: DeploySuccessEmailPayload = {
+        projectName: displayName,
+        branch: args.branch,
+        host: args.config.host,
+        port: args.config.port,
+        startedAt,
+        finishedAt: new Date().toISOString(),
+        nodeVersion: buildNodeVer,
+        pathNodeVersion: pathNodeVer,
+        frontendCount: args.config.frontends.length,
+        backendCount: args.config.backends.length
+      }
+      const freshSettings = loadSettingsFromDisk()
+      void sendDeploySuccessNotification(
+        freshSettings,
+        fullProject.id,
+        emailPayload,
+        unprotectPassphrase
+      )
+        .then((r) => sendLog(formatDeployEmailLogLine(r)))
+        .catch((err) => sendLog(`Email: failed — ${(err as Error).message}`))
       deployRunBusy = false
       startBackgroundLogs(engine)
       return { ok: true }
@@ -572,6 +827,7 @@ ipcMain.handle(
       project: SavedProject
       config: DeployConfig
       passphrase: string
+      environmentId: string
     }
   ) => {
     if (deployRunBusy) return { ok: false, error: 'Deploy in progress' }
@@ -579,6 +835,7 @@ ipcMain.handle(
     try {
       const settings = loadSettingsFromDisk()
       const fullProject = settings.projects.find((p) => p.id === args.project.id) ?? args.project
+      const env = requireEnvironment(fullProject, args.environmentId)
       const pass = resolveProjectPassphrase(
         fullProject,
         settings,
@@ -587,9 +844,10 @@ ipcMain.handle(
       )
       const keyPath = resolveProjectKeyPath(fullProject, settings)
 
+      const sshUser = resolveEnvUser(fullProject, env)
       const conn = {
         keyPath,
-        defaultUser: fullProject.defaultUser?.trim() || '',
+        defaultUser: sshUser,
         knownHosts: settings.knownHosts,
         onKnownHostsChanged: (hosts: Record<string, string>) => {
           settings.knownHosts = hosts
@@ -597,7 +855,7 @@ ipcMain.handle(
         }
       }
 
-      sendLog(`=== Live logs (${effectiveProjectName(fullProject)}) ===`)
+      sendLog(`=== Live logs (${effectiveProjectName(fullProject)} / ${env.name}) ===`)
       const engine = new DeployEngine(fullProject.projectPath, args.config, conn, pass, sendLog)
       engine.validate()
       logAbort = new AbortController()

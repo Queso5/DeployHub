@@ -23,7 +23,7 @@ This is an Electron + React port of the WinUI 3 app in `C:\Users\Tejas\Desktop\D
 - **Git** and **Node/npm** on PATH (or use in-app **Download Node** for frontend builds only)
 - **tar** (included on Windows 10+)
 - SSH private key (`.pem`, OpenSSH, or `.ppk`; encrypted `.ppk` works best with [PuTTY puttygen](https://www.putty.org/) on PATH)
-- Or generate/import keys under **SSH Keys** in the app (`%AppData%\DeployHub\ssh-keys\`)
+- Or generate/import keys under **Settings → SSH** in the app (`%AppData%\DeployHub\ssh-keys\`)
 - Each repo needs `deploy.config.json` in the project root (see `resources/deploy.config.example.json`). Real configs may use `//` comments (parsed by DeployHub). Optional: `user`, `shellInit`, `backup` (`enabled`, `keep`), frontend `remoteLayout` (`nested` | `flat`), frontend `preserveRemote`, backend `health`, `installDeps` (`warn` | `auto` | `fail`).
 
 ## Develop
@@ -50,6 +50,39 @@ Push to `main`; the `verify-linux` workflow must be green with 0 skipped before 
 ```bash
 npm run dist
 ```
+
+Output is under `release/` (NSIS `DeployHub Setup X.Y.Z.exe` and `latest.yml`).
+
+### Over-the-air updates (GitHub, private repo)
+
+Packaged builds can check [GitHub Releases](https://github.com/Queso5/DeployHub/releases) for newer versions: on startup the app checks for updates; if one exists, a modal shows the version, release notes, and **Download and install**. After download, **Restart now** applies the update.
+
+**Tester onboarding (once):** Add the tester as a collaborator on the private repo, then have them install from the **Setup** `.exe` on Releases (not the unpacked `win-unpacked` folder).
+
+**Later releases:** Bump `version` in `package.json`, build, publish to GitHub. Installed apps pick up the new release without a manual reinstall.
+
+**Tokens (see [.env.example](.env.example); copy to `.env`, never commit secrets):**
+
+| Variable | Purpose |
+| -------- | ------- |
+| `DEPLOYHUB_GH_UPDATE_TOKEN` | **Read-only** GitHub token embedded at **build time** so installed apps can read private release assets. Fine-grained PAT with repository contents/releases read on `Queso5/DeployHub`. |
+| `GH_TOKEN` | **Publish only** on your machine or CI when uploading releases (`dist:publish`). Never ship this in the app. |
+
+**Publish a release (PowerShell example):**
+
+```powershell
+$env:DEPLOYHUB_GH_UPDATE_TOKEN = 'ghp_…'   # read token, for embedding in the installer build
+$env:GH_TOKEN = 'ghp_…'                   # write token, for electron-builder upload
+npm run dist:publish
+```
+
+**Manual publish:** Run `npm run dist`, then create a GitHub Release tagged `vX.Y.Z` and upload `DeployHub Setup X.Y.Z.exe`, `latest.yml`, and the `.blockmap` files from `release/`.
+
+**Release notes:** Fill in the GitHub release description when publishing; that text appears in the in-app update modal.
+
+**Security:** The read-only update token is embedded in shipped binaries—reasonable for a small closed beta; rotate the token if it leaks. Unsigned Windows builds still work; SmartScreen warnings may remain without a code-signing certificate.
+
+**Help → Check for updates…** runs a manual check (native dialog when already up to date).
 
 ## Settings migration from WinUI
 

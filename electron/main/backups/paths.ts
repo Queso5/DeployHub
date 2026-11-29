@@ -11,18 +11,19 @@ export function deployHubBackupsPath(pickedRoot: string): string {
 export function resolveBackupVersionDir(
   backupsRoot: string,
   projectSlug: string,
+  envSegment: string,
   targetSlug: string,
   backupId: string
 ): string {
   if (!isBackupId(backupId)) throw new Error('Invalid backup id')
-  for (const part of [projectSlug, targetSlug]) {
+  for (const part of [projectSlug, envSegment, targetSlug]) {
     if (!part || part.includes('..') || part.includes('/') || part.includes('\\') || part.includes('\0')) {
       throw new Error('Invalid slug')
     }
   }
   const root = resolve(backupsRoot)
   mkdirSync(root, { recursive: true })
-  const candidate = resolve(join(root, projectSlug, targetSlug, backupId))
+  const candidate = resolve(join(root, projectSlug, envSegment, targetSlug, backupId))
   assertPathInsideRoot(candidate, root)
   return candidate
 }
@@ -51,15 +52,20 @@ export function assertPathInsideRoot(candidate: string, root: string): void {
   }
 }
 
-export function resolveTargetBackupsDir(backupsRoot: string, projectSlug: string, targetSlug: string): string {
-  for (const part of [projectSlug, targetSlug]) {
+export function resolveTargetBackupsDir(
+  backupsRoot: string,
+  projectSlug: string,
+  envSegment: string,
+  targetSlug: string
+): string {
+  for (const part of [projectSlug, envSegment, targetSlug]) {
     if (!part || part.includes('..') || part.includes('/') || part.includes('\\')) {
       throw new Error('Invalid slug')
     }
   }
   const root = resolve(backupsRoot)
   mkdirSync(root, { recursive: true })
-  const candidate = resolve(join(root, projectSlug, targetSlug))
+  const candidate = resolve(join(root, projectSlug, envSegment, targetSlug))
   assertPathInsideRoot(candidate, root)
   return candidate
 }

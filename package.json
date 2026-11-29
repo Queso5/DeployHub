@@ -1,13 +1,14 @@
 {
   "name": "deployhub",
-  "version": "1.0.0",
+  "version": "1.1.1",
   "description": "One-click deploy: pick project → pick branch → Deploy",
   "main": "./out/main/index.js",
   "scripts": {
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "preview": "electron-vite preview",
-    "dist": "npm run build && electron-builder",
+    "dist": "node scripts/dist.mjs",
+    "dist:publish": "node scripts/dist.mjs --publish",
     "test": "vitest run",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "lint": "eslint .",
@@ -20,6 +21,8 @@
   "dependencies": {
     "@primer/octicons-react": "^19.42.0",
     "adm-zip": "^0.5.18",
+    "electron-updater": "^6.8.11",
+    "nodemailer": "^10.6.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "ssh2": "^1.16.0",
@@ -30,6 +33,7 @@
     "@eslint/js": "^10.0.1",
     "@types/adm-zip": "^0.5.8",
     "@types/node": "^22.10.0",
+    "@types/nodemailer": "^8.0.2",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@types/ssh2": "^1.15.6",
@@ -75,7 +79,27 @@
       "target": [
         "nsis"
       ],
-      "icon": "resources/app-icon.png"
-    }
+      "icon": "resources/app-icon.png",
+      "publisherName": "DeployHub"
+    },
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "icon": "resources/app-icon.png",
+      "category": "public.app-category.developer-tools",
+      "identity": null
+    },
+    "dmg": {
+      "artifactName": "${productName}-${version}-${arch}.${ext}"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "Queso5",
+        "repo": "DeployHub",
+        "private": true
+      }
+    ]
   }
 }

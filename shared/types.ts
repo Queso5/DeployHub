@@ -76,6 +76,23 @@ export interface SshKeyRecord {
   lastTestHost?: string | null
 }
 
+export interface ProjectEnvironment {
+  /** Stable UUID — never changes on rename. */
+  id: string
+  /** User-visible tab label (renameable). */
+  name: string
+  /** SSH user for deploy on this environment. */
+  defaultUser: string
+  /** Path to deploy.config.json relative to projectPath. */
+  configRelPath: string
+  /**
+   * Slug used as the environment folder inside the backup tree.
+   * Set once at creation time (name + id prefix) and never changed on rename,
+   * so existing backups remain stable.
+   */
+  backupSegment: string
+}
+
 export interface SavedProject {
   id: string
   displayName: string
@@ -85,6 +102,44 @@ export interface SavedProject {
   sshKeyId?: string | null
   defaultUser: string
   protectedPassphrase?: string | null
+  /** DeployHub-managed / nvm version key, or empty for system PATH (frontend builds only). */
+  buildNodeVersion?: string | null
+  /** Addresses notified by email after a successful deploy. */
+  deployNotifyEmails?: string[]
+  /** Named deploy environments (e.g. UAT, Prod). Added lazily; migrated on first load. */
+  environments?: ProjectEnvironment[]
+}
+
+export interface SmtpSettings {
+  host: string
+  port: number
+  secure?: boolean
+  user: string
+  from: string
+  protectedPassword?: string | null
+}
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
+export function normalizeEmailList(raw: string[]): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const item of raw) {
+    const e = item.trim().toLowerCase()
+    if (!e || !EMAIL_PATTERN.test(e) || seen.has(e)) continue
+    seen.add(e)
+    out.push(e)
+  }
+  return out
+}
+
+export function isSmtpConfigured(smtp: SmtpSettings | undefined | null): boolean {
+  if (!smtp) return false
+  const host = smtp.host.trim()
+  const user = smtp.user.trim()
+  const from = smtp.from.trim()
+  const port = smtp.port
+  return !!(host && user && from && Number.isFinite(port) && port > 0 && port <= 65535)
 }
 
 export interface AppSettings {
@@ -102,6 +157,8 @@ export interface AppSettings {
   backupKeep?: number
   /** Projects where the user chose Keep on legacy *.old server cleanup. */
   legacyOldCleanupDeclinedProjectIds?: string[]
+  /** App-wide SMTP settings for deploy success notifications. */
+  smtp?: SmtpSettings
 }
 
 function stripJsonComments(text: string): string {
@@ -206,15 +263,126 @@ export function migrateLegacyIfNeeded(settings: AppSettings): boolean {
   return true
 }
 
-export function newProject(): SavedProject {
+function defaultEnvironmentForProject(project: SavedProject): ProjectEnvironment {
+  const id = cryptoRandomId()
+  return {
+    id,
+    name: 'Default',
+    defaultUser: project.defaultUser ?? '',
+    configRelPath: 'deploy.config.json',
+    backupSegment: envBackupSegment('Default', id)
+  }
+}
+
+/** Guarantees at least one environment on a project (in-memory). Preserves an explicit empty array. */
+export function ensureProjectEnvironments(project: SavedProject): SavedProject {
+  if (project.environments !== undefined) {
+    if (project.environments.length) return project
+    return project
+  }
+  return { ...project, environments: [defaultEnvironmentForProject(project)] }
+}
+
+export function newProjectShell(): SavedProject {
   return {
     id: cryptoRandomId(),
     displayName: '',
     projectPath: '',
     keyPath: '',
     defaultUser: '',
-    protectedPassphrase: null
+    protectedPassphrase: null,
+    environments: []
   }
+}
+
+export function newProject(): SavedProject {
+  return ensureProjectEnvironments({
+    ...newProjectShell()
+  })
+}
+
+/** Derive a stable backup-folder segment from an env name + its id. */
+function envBackupSegment(name: string, id: string): string {
+  const safe =
+    name
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^[-.]+|[-.]+$/g, '')
+      .slice(0, 32) || 'env'
+  return `${safe}-${id.slice(0, 8)}`
+}
+
+/** @deprecated Legacy layout — new environments use root `{slug}-deploy.config.json` via `configRelPathForNewEnvironment`. */
+export function newEnvironmentRelPath(envId: string): string {
+  return `.deployhub/${envId}/deploy.config.json`
+}
+
+export function newEnvironment(
+  name: string,
+  configRelPath: string,
+  defaultUser: string
+): ProjectEnvironment {
+  const id = cryptoRandomId()
+  return { id, name, defaultUser, configRelPath, backupSegment: envBackupSegment(name, id) }
+}
+
+/**
+ * Clone an environment for a new env tab (same configRelPath prefix, SSH user cleared).
+ * The caller is responsible for providing the new configRelPath (e.g. via newEnvironmentRelPath).
+ */
+export function newEnvironmentFromPrevious(
+  id: string,
+  newName: string,
+  newConfigRelPath: string
+): ProjectEnvironment {
+  return {
+    id,
+    name: newName,
+    defaultUser: '', // intentionally blank — user fills in
+    configRelPath: newConfigRelPath,
+    backupSegment: envBackupSegment(newName, id)
+  }
+}
+
+export function createProjectEnvironment(
+  name: string,
+  configRelPath: string,
+  defaultUser = ''
+): ProjectEnvironment {
+  const id = cryptoRandomId()
+  return {
+    ...newEnvironmentFromPrevious(id, name.trim(), configRelPath),
+    defaultUser: defaultUser.trim()
+  }
+}
+
+/**
+ * Ensure every project has at least one environment entry.
+ * Called from settingsStore on load; returns true when any change was made.
+ */
+export function migrateProjectEnvironments(settings: AppSettings): boolean {
+  let changed = false
+  settings.projects = settings.projects.map((p) => {
+    let next = ensureProjectEnvironments(p)
+    if (next !== p) changed = true
+    const legacyUser = next.defaultUser?.trim() || ''
+    if (legacyUser && next.environments?.length) {
+      const envs = next.environments.map((e) =>
+        e.defaultUser.trim() ? e : { ...e, defaultUser: legacyUser }
+      )
+      if (envs.some((e, i) => e !== next.environments![i])) {
+        next = { ...next, environments: envs, defaultUser: '' }
+        changed = true
+      } else if (next.defaultUser) {
+        next = { ...next, defaultUser: '' }
+        changed = true
+      }
+    }
+    return next
+  })
+  return changed
 }
 
 function cryptoRandomId(): string {

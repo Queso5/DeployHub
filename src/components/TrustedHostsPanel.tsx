@@ -35,17 +35,12 @@ export function TrustedHostsPanel({ onLog }: { onLog: (line: string) => void }) 
     }
   }
 
-  const openSettings = () => window.deployHub.settings.openInEditor()
-
   return (
-    <section className="trusted-hosts-section" aria-labelledby="trusted-hosts-heading">
+    <section className="trusted-hosts-section settings-general-section" aria-labelledby="trusted-hosts-heading">
       <div className="trusted-hosts-header">
         <h3 id="trusted-hosts-heading" className="trusted-hosts-title">
           Trusted servers
         </h3>
-        <button type="button" className="btn btn-compact" onClick={openSettings}>
-          Open settings.json
-        </button>
       </div>
       <p className="field-hint text-sm">
         App-wide SSH host fingerprints (shared across all keys and projects). Added on first deploy or when you trust a

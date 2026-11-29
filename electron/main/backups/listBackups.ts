@@ -7,9 +7,10 @@ import { resolveTargetBackupsDir } from './paths'
 export function listBackupsForTarget(
   backupsRoot: string,
   projectSlug: string,
+  envSegment: string,
   targetSlug: string
 ): BackupListItem[] {
-  const targetDir = resolveTargetBackupsDir(backupsRoot, projectSlug, targetSlug)
+  const targetDir = resolveTargetBackupsDir(backupsRoot, projectSlug, envSegment, targetSlug)
   if (!existsSync(targetDir)) return []
   const out: BackupListItem[] = []
   for (const name of readdirSync(targetDir)) {

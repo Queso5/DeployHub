@@ -7,6 +7,7 @@ import { targetBackupMutex } from './targetMutex'
 export async function pruneBackupsIo(
   backupsRoot: string,
   projectSlug: string,
+  envSegment: string,
   targetSlug: string,
   keep: number,
   neverDeleteId: string | undefined,
@@ -15,18 +16,19 @@ export async function pruneBackupsIo(
 ): Promise<string[]> {
   const key = targetBackupMutex.targetKey(projectId, targetId)
   return targetBackupMutex.run(key, async () =>
-    pruneBackupsIoUnlocked(backupsRoot, projectSlug, targetSlug, keep, neverDeleteId)
+    pruneBackupsIoUnlocked(backupsRoot, projectSlug, envSegment, targetSlug, keep, neverDeleteId)
   )
 }
 
 function pruneBackupsIoUnlocked(
   backupsRoot: string,
   projectSlug: string,
+  envSegment: string,
   targetSlug: string,
   keep: number,
   neverDeleteId?: string
 ): string[] {
-  const targetDir = resolveTargetBackupsDir(backupsRoot, projectSlug, targetSlug)
+  const targetDir = resolveTargetBackupsDir(backupsRoot, projectSlug, envSegment, targetSlug)
   if (!existsSync(targetDir)) return []
   const names = readdirSync(targetDir)
   const toDelete = selectBackupDirsToPrune(names, keep).filter((id) => id !== neverDeleteId)

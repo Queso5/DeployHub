@@ -16,6 +16,8 @@ export interface DeployHistoryEntry {
   nodeVersion?: string | null
   error?: string | null
   failedStage?: string | null
+  environmentId?: string
+  environmentName?: string
 }
 
 const MAX_ENTRIES = 2000

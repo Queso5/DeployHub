@@ -46,14 +46,15 @@ export async function isDirty(dir: string): Promise<boolean> {
 export async function checkoutAndPull(
   dir: string,
   branch: string,
-  log: (line: string) => void
+  log: (line: string) => void,
+  abortSignal?: AbortSignal
 ): Promise<void> {
   log(`▶ git checkout ${branch}`)
-  const { code: c1 } = await runProcess('git', ['checkout', branch], dir, log)
+  const { code: c1 } = await runProcess('git', ['checkout', branch], dir, log, null, abortSignal)
   if (c1 !== 0) throw new Error('git checkout failed.')
 
   log('▶ git pull')
-  const { code: c2 } = await runProcess('git', ['pull', '--ff-only'], dir, log)
+  const { code: c2 } = await runProcess('git', ['pull', '--ff-only'], dir, log, null, abortSignal)
   if (c2 !== 0) {
     throw new Error('git pull failed (local and remote branches may have diverged).')
   }

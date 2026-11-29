@@ -1,14 +1,23 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react'
-import type { AppSettings, DeployConfig, SavedProject } from '@shared/types'
-import { newProject, effectiveProjectName } from '@shared/types'
-import { systemPathChoice, describeSelection } from '@shared/nodeLabels'
+import type { AppSettings, DeployConfig, ProjectEnvironment, SavedProject } from '@shared/types'
+import {
+  newProjectShell,
+  effectiveProjectName,
+  normalizeEmailList,
+  createProjectEnvironment,
+  ensureProjectEnvironments
+} from '@shared/types'
+import { systemPathChoice, describeSelection, nodeVersionLabel } from '@shared/nodeLabels'
 import { ProjectDeployCard } from './components/ProjectDeployCard'
 import { DetailEmpty, DetailPane, ListPane, ListRow, SplitView } from './components/SplitView'
 import { LIST_PANE_MAX, LIST_PANE_MIN } from './components/ManualResizeCol'
 import { ProjectSettingsDetail, projectListTitle, type ProjectDraft } from './components/ProjectSettingsCard'
 import { ConfigWizardModal } from './components/ConfigWizardModal'
 import { ConfirmDeployModal } from './components/ConfirmDeployModal'
-import { SshKeysPage } from './components/SshKeysPage'
+import { ChooseDeployEnvironmentModal } from './components/ChooseDeployEnvironmentModal'
+import { EnvironmentSetupModal, type EnvironmentSetupResult } from './components/EnvironmentSetupModal'
+import { ConfigureDeployEmailsModal } from './components/ConfigureDeployEmailsModal'
+import { SettingsPage } from './components/SettingsPage'
 import { DeployHistoryPage } from './components/DeployHistoryPage'
 import { Icon } from './components/Icon'
 import { Spinner } from './components/Spinner'
@@ -18,6 +27,8 @@ import { logStore } from './logStore'
 import { clearBranchCache } from './branchCache'
 import { loadStoredLayout, saveStoredLayout } from './layoutStorage'
 import { EXIT_DUR_FAST_MS, useDelayedUnmount } from './useDelayedUnmount'
+import type { UpdateStateEvent } from '@shared/updateIpc'
+import { UpdateAvailableModal } from './components/UpdateAvailableModal'
 
 type Page = AppPage
 
@@ -54,21 +65,55 @@ export default function App() {
     config: DeployConfig
     branch: string
     dirty: boolean
+    environmentId: string
+    environmentName: string
+  } | null>(null)
+
+  const [chooseDeployEnv, setChooseDeployEnv] = useState<{
+    project: SavedProject
+    branch: string
+  } | null>(null)
+
+  // Track selected environment per project (outside of drafts so Deploy page also uses it)
+  const [selectedEnvIds, setSelectedEnvIds] = useState<Record<string, string>>({})
+
+  const [envSetup, setEnvSetup] = useState<{
+    projectId: string
+    mode: 'first' | 'add'
   } | null>(null)
 
   const [wizard, setWizard] = useState<{
     project: SavedProject
+    projectPath: string
     folders: string[]
     suggestions: Record<string, boolean>
+    kind: 'bootstrap' | 'env'
+    envName?: string
+    configRelPath?: string
   } | null>(null)
+
+  const bootstrapGeneratedJsonRef = useRef<string | null>(null)
+  const lastBootstrapPathByProjectRef = useRef<Record<string, string>>({})
+  const envSetupRef = useRef(envSetup)
+  envSetupRef.current = envSetup
+  const [envSetupPendingFolderConfig, setEnvSetupPendingFolderConfig] = useState(false)
+
+  const [configureEmailsProjectId, setConfigureEmailsProjectId] = useState<string | null>(null)
 
   const [nodeLabels, setNodeLabels] = useState<string[]>(['System PATH (default)'])
   const [nodeKeys, setNodeKeys] = useState<string[]>([systemPathChoice])
-  const [nodeIndex, setNodeIndex] = useState(0)
+  const [nodePathVersion, setNodePathVersion] = useState<string | null>(null)
   const [layoutResizing, setLayoutResizing] = useState(false)
+  const [updateUi, setUpdateUi] = useState<UpdateStateEvent | null>(null)
+  const [updateDismissed, setUpdateDismissed] = useState(false)
 
   const settingsRef = useRef(settings)
   settingsRef.current = settings
+
+  const draftsRef = useRef(drafts)
+  draftsRef.current = drafts
+
+  const envConventionLoggedRef = useRef(false)
 
   const deployCardProjectRef = useRef<SavedProject | null>(null)
 
@@ -109,6 +154,31 @@ export default function App() {
   }, [appendLog])
 
   useEffect(() => {
+    return window.deployHub.update.onState((ev) => {
+      setUpdateUi(ev)
+      if (ev.phase === 'available' || ev.phase === 'downloading' || ev.phase === 'ready') {
+        setUpdateDismissed(false)
+      }
+    })
+  }, [])
+
+  const updateModalState = useMemo(() => {
+    if (!updateUi) return null
+    if (updateUi.phase === 'available' && updateDismissed) return null
+    if (
+      updateUi.phase !== 'available' &&
+      updateUi.phase !== 'downloading' &&
+      updateUi.phase !== 'ready' &&
+      updateUi.phase !== 'error'
+    ) {
+      return null
+    }
+    if (updateUi.phase === 'ready' && updateDismissed) return null
+    if (updateUi.phase === 'error' && updateDismissed) return null
+    return updateUi
+  }, [updateUi, updateDismissed])
+
+  useEffect(() => {
     const onVisibility = () => {
       if (document.visibilityState === 'visible') logStore.flushNow()
     }
@@ -122,30 +192,50 @@ export default function App() {
   }, [])
 
   const load = useCallback(async () => {
-    const [s, installed] = await Promise.all([
+    const [s, nodeList] = await Promise.all([
       window.deployHub.settings.load(),
       window.deployHub.node.listVersions()
     ])
-    setSettings(s)
-    setDrafts(
-      s.projects.map((p) => ({
+    const projects = s.projects.map(ensureProjectEnvironments)
+    const envsPatched = projects.some((p, i) => p !== s.projects[i])
+    const nextSettings = envsPatched ? { ...s, projects } : s
+    if (envsPatched) {
+      await window.deployHub.settings.save(nextSettings)
+    }
+    setSelectedEnvIds((prev) => {
+      const out = { ...prev }
+      for (const p of nextSettings.projects) {
+        const first = p.environments?.[0]?.id
+        if (first && !out[p.id]) out[p.id] = first
+      }
+      return out
+    })
+    setSettings(nextSettings)
+    if (!envConventionLoggedRef.current) {
+      envConventionLoggedRef.current = true
+      appendLog(
+        'New environments use {name}-deploy.config.json in the project folder. Use Import to link existing configs.'
+      )
+    }
+    setDrafts((prevDrafts) =>
+      nextSettings.projects.map((p) => ({
         ...p,
-        passphraseInput: ''
+        passphraseInput: '',
+        environments: p.environments,
+        selectedEnvironmentId:
+          prevDrafts.find((d) => d.id === p.id)?.selectedEnvironmentId ?? p.environments?.[0]?.id
       }))
     )
     setSelectedId((prev) => {
-      if (prev && s.projects.some((p) => p.id === prev)) return prev
-      return s.projects[0]?.id ?? null
+      if (prev && nextSettings.projects.some((p) => p.id === prev)) return prev
+      return nextSettings.projects[0]?.id ?? null
     })
-    const keys = [systemPathChoice, ...installed]
-    const labels = keys.map((k) => (k ? k : 'System PATH (default)'))
+    const keys = [systemPathChoice, ...nodeList.versions]
+    const labels = keys.map((k) => nodeVersionLabel(k, nodeList.pathVersion))
     setNodeKeys(keys)
     setNodeLabels(labels)
-    const sel = s.selectedNodeVersion?.trim() || systemPathChoice
-    let idx = keys.indexOf(sel)
-    if (idx < 0) idx = 0
-    setNodeIndex(idx)
-  }, [])
+    setNodePathVersion(nodeList.pathVersion)
+  }, [appendLog])
 
   useEffect(() => {
     load()
@@ -184,41 +274,126 @@ export default function App() {
     })
   }, [])
 
-  const maybeWizard = useCallback(async (project: SavedProject) => {
-    const dir = project.projectPath.trim()
-    if (!dir) return
-    const st = await window.deployHub.deploy.configStatus(dir)
-    if (st.ok) {
-      appendLog(`[${effectiveProjectName(project)}] deploy.config.json OK — ${st.summary}`)
-      return
-    }
-    appendLog(`[${effectiveProjectName(project)}] No deploy.config.json — analyzing subfolders…`)
-    const { folders, suggestions } = await window.deployHub.config.analyzeFolders(dir)
-    if (!folders.length) {
-      appendLog(`[${effectiveProjectName(project)}] No subfolders found. Download deploy.config template and edit manually.`)
-      return
-    }
-    for (const f of folders) {
-      const role = suggestions[f] ? 'Frontend (suggested)' : 'Backend (suggested)'
-      appendLog(`  • ${f} — ${role}`)
-    }
-    setWizard({ project, folders, suggestions })
-  }, [appendLog])
+  const openWizardForEnv = useCallback(
+    async (project: SavedProject, env: ProjectEnvironment, force = false) => {
+      const dir = project.projectPath.trim()
+      if (!dir) return
+      if (!force) {
+        const st = await window.deployHub.deploy.configStatus(dir, env.configRelPath)
+        if (st.ok) {
+          appendLog(`[${effectiveProjectName(project)}] ${env.configRelPath} OK — ${st.summary}`)
+          return
+        }
+        appendLog(`[${effectiveProjectName(project)}] No ${env.configRelPath} — analyzing subfolders…`)
+      } else {
+        appendLog(
+          `[${effectiveProjectName(project)}] Choose folders for ${env.configRelPath} (${env.name})…`
+        )
+      }
+      const { folders, suggestions } = await window.deployHub.config.analyzeFolders(dir)
+      if (!folders.length) {
+        appendLog(
+          `[${effectiveProjectName(project)}] No subfolders found. Download deploy.config template and edit manually.`
+        )
+        return
+      }
+      for (const f of folders) {
+        const role = suggestions[f] ? 'Frontend (suggested)' : 'Backend (suggested)'
+        appendLog(`  • ${f} — ${role}`)
+      }
+      setWizard({
+        project,
+        kind: 'env',
+        envName: env.name,
+        projectPath: dir,
+        configRelPath: env.configRelPath,
+        folders,
+        suggestions
+      })
+    },
+    [appendLog]
+  )
+
+  const openProjectFolderBootstrap = useCallback(
+    async (project: SavedProject) => {
+      const dir = project.projectPath.trim()
+      if (!dir) return
+      appendLog(`[${effectiveProjectName(project)}] Select which subfolders to deploy…`)
+      const { folders, suggestions } = await window.deployHub.config.analyzeFolders(dir)
+      if (!folders.length) {
+        appendLog(
+          `[${effectiveProjectName(project)}] No subfolders found. Set up environment and add deploy.config manually.`
+        )
+        setEnvSetup({ projectId: project.id, mode: 'first' })
+        return
+      }
+      for (const f of folders) {
+        const role = suggestions[f] ? 'Frontend (suggested)' : 'Backend (suggested)'
+        appendLog(`  • ${f} — ${role}`)
+      }
+      setWizard({
+        project,
+        kind: 'bootstrap',
+        projectPath: dir,
+        folders,
+        suggestions
+      })
+    },
+    [appendLog]
+  )
+
+  const onProjectFolderPicked = useCallback(
+    (draft: ProjectDraft, folderPath: string) => {
+      const envs = draft.environments ?? []
+      if (envs.length > 0) return
+      const dir = folderPath.trim()
+      if (!dir) return
+      if (wizardRef.current) return
+      lastBootstrapPathByProjectRef.current[draft.id] = dir
+      const project: SavedProject = {
+        id: draft.id,
+        displayName: draft.displayName.trim() || dir.split(/[/\\]/).pop() || '',
+        projectPath: dir,
+        keyPath: draft.keyPath.trim(),
+        sshKeyId: draft.sshKeyId ?? null,
+        defaultUser: '',
+        protectedPassphrase: draft.protectedPassphrase,
+        environments: envs,
+        buildNodeVersion: draft.buildNodeVersion ?? null,
+        deployNotifyEmails: draft.deployNotifyEmails
+      }
+      void openProjectFolderBootstrap(project)
+    },
+    [openProjectFolderBootstrap]
+  )
+
+  const finishProjectBootstrap = useCallback((generatedJson: string | null) => {
+    const w = wizardRef.current
+    if (!w || w.kind !== 'bootstrap') return
+    bootstrapGeneratedJsonRef.current = generatedJson
+    setEnvSetupPendingFolderConfig(Boolean(generatedJson))
+    setWizard(null)
+    setEnvSetup({ projectId: w.project.id, mode: 'first' })
+  }, [])
 
   const saveDraft = useCallback(async (draft: ProjectDraft, index: number) => {
     const s = settingsRef.current
     if (!s) return
     const projects = [...s.projects]
     const prev = projects[index]
-    const updated: SavedProject = {
+    const base: SavedProject = {
       id: draft.id,
       displayName: draft.displayName.trim(),
       projectPath: draft.projectPath.trim(),
       keyPath: draft.keyPath.trim(),
       sshKeyId: draft.sshKeyId ?? null,
-      defaultUser: draft.defaultUser.trim(),
-      protectedPassphrase: draft.passphraseInput ? draft.passphraseInput : '***'
+      defaultUser: '',
+      protectedPassphrase: draft.passphraseInput ? draft.passphraseInput : '***',
+      buildNodeVersion: prev?.buildNodeVersion ?? null,
+      deployNotifyEmails: prev?.deployNotifyEmails,
+      environments: draft.environments !== undefined ? draft.environments : prev?.environments
     }
+    const updated = base.environments !== undefined ? base : ensureProjectEnvironments(base)
     if (index >= 0 && index < projects.length) projects[index] = updated
     else projects.push(updated)
 
@@ -232,21 +407,230 @@ export default function App() {
     })
 
     appendLog(`[${effectiveProjectName(updated)}] Project settings saved.`)
-    await maybeWizard(updated)
-    await load()
-  }, [appendLog, load, maybeWizard])
-
-  const onNodeChange = async (index: number) => {
-    if (!settings) return
-    setNodeIndex(index)
-    const ver = nodeKeys[index]
-    const next: AppSettings = {
-      ...settings,
-      selectedNodeVersion: ver || null
+    const dir = updated.projectPath.trim()
+    if (!updated.environments?.length && dir) {
+      if (lastBootstrapPathByProjectRef.current[updated.id] !== dir) {
+        lastBootstrapPathByProjectRef.current[updated.id] = dir
+        void openProjectFolderBootstrap(updated)
+      }
     }
-    await persist(next)
-    appendLog(`Node.js for frontend builds: ${describeSelection(next.selectedNodeVersion)}`)
-  }
+    await load()
+  }, [appendLog, load, openProjectFolderBootstrap])
+
+  const onSaveDeployEmailSettings = useCallback(
+    async (projectId: string, emails: string[]) => {
+      const s = settingsRef.current
+      if (!s) return
+      const normalized = normalizeEmailList(emails)
+      const projects = s.projects.map((p) =>
+        p.id === projectId ? { ...p, deployNotifyEmails: normalized.length ? normalized : undefined } : p
+      )
+      const next: AppSettings = { ...s, projects }
+      await persist(next)
+      const name = effectiveProjectName(projects.find((p) => p.id === projectId)!)
+      appendLog(`[${name}] Notification recipients saved.`)
+      setConfigureEmailsProjectId(null)
+    },
+    [appendLog, persist]
+  )
+
+  const onProjectNodeChange = useCallback(
+    async (projectId: string, versionKey: string) => {
+      if (!settings) return
+      const ver = versionKey.trim() || null
+      const projects = settings.projects.map((p) =>
+        p.id === projectId ? { ...p, buildNodeVersion: ver } : p
+      )
+      const next: AppSettings = { ...settings, projects }
+      await persist(next)
+      const name = effectiveProjectName(projects.find((p) => p.id === projectId) ?? projects[0]!)
+      appendLog(
+        `[${name}] Node.js for frontend builds: ${describeSelection(ver, nodePathVersion)}`
+      )
+    },
+    [settings, persist, appendLog, nodePathVersion]
+  )
+
+  const environmentsForProject = useCallback((projectId: string): ProjectEnvironment[] => {
+    const draft = draftsRef.current.find((d) => d.id === projectId)
+    if (draft?.environments !== undefined) return draft.environments
+    const project = settingsRef.current?.projects.find((p) => p.id === projectId)
+    if (!project) return []
+    if (project.environments !== undefined) return project.environments
+    return ensureProjectEnvironments(project).environments ?? []
+  }, [])
+
+  const resolveActiveEnvironmentId = useCallback(
+    (projectId: string): string => {
+      const envs = environmentsForProject(projectId)
+      const selected = selectedEnvIds[projectId]
+      if (selected && envs.some((e) => e.id === selected)) return selected
+      const draftSel = draftsRef.current.find((d) => d.id === projectId)?.selectedEnvironmentId
+      if (draftSel && envs.some((e) => e.id === draftSel)) return draftSel
+      return envs[0]?.id ?? ''
+    },
+    [environmentsForProject, selectedEnvIds]
+  )
+
+  const persistProjectEnvironments = useCallback(
+    async (projectId: string, environments: ProjectEnvironment[]) => {
+      const s = settingsRef.current
+      if (!s) return
+      const projects = s.projects.map((p) =>
+        p.id === projectId ? { ...p, environments } : ensureProjectEnvironments(p)
+      )
+      await persist({ ...s, projects })
+    },
+    [persist]
+  )
+
+  // ── Environment tab handlers ────────────────────────────────
+  const onAddEnvironment = useCallback(
+    (projectId: string) => {
+      const envs = environmentsForProject(projectId)
+      const project = settingsRef.current?.projects.find((p) => p.id === projectId)
+      if (!envs.length && project?.projectPath.trim()) {
+        void openProjectFolderBootstrap(project)
+        return
+      }
+      setEnvSetup({ projectId, mode: 'add' })
+    },
+    [environmentsForProject, openProjectFolderBootstrap]
+  )
+
+  const completeEnvSetup = useCallback(
+    async (projectId: string, result: EnvironmentSetupResult) => {
+      setEnvSetup(null)
+      const project = settingsRef.current?.projects.find((p) => p.id === projectId)
+      if (!project) return
+      const current = environmentsForProject(projectId)
+      const env = createProjectEnvironment(result.name, result.configRelPath, result.defaultUser)
+      const environments = [...current, env]
+      await persistProjectEnvironments(projectId, environments)
+      setSelectedEnvIds((prev) => ({ ...prev, [projectId]: env.id }))
+      setDrafts((prev) =>
+        prev.map((d) =>
+          d.id === projectId ? { ...d, environments, selectedEnvironmentId: env.id } : d
+        )
+      )
+      appendLog(`[${effectiveProjectName(project)}] Environment "${env.name}" added.`)
+
+      const draft = draftsRef.current.find((d) => d.id === projectId)
+      const path = draft?.projectPath.trim() || project.projectPath.trim()
+
+      if (result.flow === 'import' && result.importSourceFilePath && path) {
+        const copied = await window.deployHub.env.importConfigFromFile(
+          path,
+          result.importSourceFilePath,
+          result.configRelPath
+        )
+        if (!copied.ok) {
+          appendLog(
+            `[${effectiveProjectName(project)}] Could not copy config into project: ${copied.error}`
+          )
+        }
+      }
+
+      const pendingJson = bootstrapGeneratedJsonRef.current
+      bootstrapGeneratedJsonRef.current = null
+      setEnvSetupPendingFolderConfig(false)
+
+      if (result.flow === 'create' && pendingJson && path && !result.copyFromRelPath) {
+        const write = await window.deployHub.env.writeConfig(path, result.configRelPath, pendingJson)
+        if (!write.ok) {
+          appendLog(`[${effectiveProjectName(project)}] Could not write deploy config: ${write.error}`)
+        } else {
+          appendLog(`[${effectiveProjectName(project)}] Wrote ${result.configRelPath} from folder selection.`)
+        }
+      } else if (result.flow === 'create' && result.copyFromRelPath && path) {
+        const copied = await window.deployHub.env.copyConfig(
+          path,
+          result.copyFromRelPath,
+          result.configRelPath
+        )
+        if (!copied.ok) {
+          appendLog(
+            `[${effectiveProjectName(project)}] Could not copy config for new environment: ${copied.error}`
+          )
+        }
+      }
+
+      const nextProject = { ...project, environments }
+      const isFirstEnv = current.length === 0
+      if (result.flow === 'create' && result.openWizard && !isFirstEnv) {
+        await openWizardForEnv(nextProject, env, true)
+      } else if (result.flow === 'import') {
+        appendLog(
+          `[${effectiveProjectName(project)}] Config linked at ${result.configRelPath}. Edit the JSON in the project folder to change deploy targets.`
+        )
+      }
+    },
+    [appendLog, environmentsForProject, openWizardForEnv, persistProjectEnvironments]
+  )
+
+  const onRenameEnvironment = useCallback(
+    async (projectId: string, envId: string, name: string) => {
+      const environments = environmentsForProject(projectId).map((e) =>
+        e.id === envId ? { ...e, name } : e
+      )
+      await persistProjectEnvironments(projectId, environments)
+      setDrafts((prev) =>
+        prev.map((d) =>
+          d.id !== projectId
+            ? d
+            : { ...d, environments }
+        )
+      )
+    },
+    [environmentsForProject, persistProjectEnvironments]
+  )
+
+  const onRemoveEnvironment = useCallback(
+    async (projectId: string, envId: string) => {
+      const envs = environmentsForProject(projectId)
+      if (envs.length <= 1) return
+      const env = envs.find((e) => e.id === envId)
+      if (!confirm(`Remove environment "${env?.name ?? envId}"?`)) return
+      const remaining = envs.filter((e) => e.id !== envId)
+      await persistProjectEnvironments(projectId, remaining)
+      setSelectedEnvIds((prev) => ({
+        ...prev,
+        [projectId]: prev[projectId] === envId ? remaining[0]?.id : prev[projectId]
+      }))
+      setDrafts((prev) =>
+        prev.map((d) =>
+          d.id !== projectId
+            ? d
+            : {
+                ...d,
+                environments: remaining,
+                selectedEnvironmentId:
+                  d.selectedEnvironmentId === envId ? remaining[0]?.id : d.selectedEnvironmentId
+              }
+        )
+      )
+    },
+    [environmentsForProject, persistProjectEnvironments]
+  )
+
+  const onChangeEnvUser = useCallback(
+    (projectId: string, envId: string, user: string) => {
+      setDrafts((prev) =>
+        prev.map((d) =>
+          d.id !== projectId
+            ? d
+            : {
+                ...d,
+                environments: (d.environments ?? []).map((e) =>
+                  e.id === envId ? { ...e, defaultUser: user } : e
+                )
+              }
+        )
+      )
+    },
+    []
+  )
+  // ── end environment handlers ─────────────────────────────────
 
   const beginDeployUi = useCallback((projectId: string) => {
     const token = ++deployRunTokenRef.current
@@ -261,12 +645,13 @@ export default function App() {
     project: SavedProject,
     config: DeployConfig,
     branch: string,
+    environmentId: string,
     runToken?: number
   ) => {
     const token = runToken ?? beginDeployUi(project.id)
     try {
       const pass = await window.deployHub.safe.decrypt(project.protectedPassphrase)
-      const result = await window.deployHub.deploy.run(project, config, branch, pass)
+      const result = await window.deployHub.deploy.run(project, config, branch, pass, environmentId)
       if (deployRunTokenRef.current !== token) return
       setHistoryRefreshKey((k) => k + 1)
       if (result?.ok) {
@@ -285,9 +670,10 @@ export default function App() {
     }
   }
 
-  const requestDeploy = async (project: SavedProject, config: DeployConfig, branch: string) => {
+  const requestDeploy = async (project: SavedProject, config: DeployConfig, branch: string, environmentId: string) => {
     const dirty = await window.deployHub.git.dirty(project.projectPath)
-    setConfirmDeploy({ project, config, branch, dirty })
+    const env = project.environments?.find((e) => e.id === environmentId)
+    setConfirmDeploy({ project, config, branch, dirty, environmentId, environmentName: env?.name ?? '' })
   }
 
   const requestDeployRef = useRef(requestDeploy)
@@ -304,10 +690,36 @@ export default function App() {
   const confirmDeployPayloadRef = useRef(confirmDeploy)
   if (confirmDeploy) confirmDeployPayloadRef.current = confirmDeploy
 
+  const chooseDeployEnvOpen = chooseDeployEnv !== null
+  const { mounted: chooseDeployEnvMounted, closing: chooseDeployEnvClosing } = useDelayedUnmount(
+    chooseDeployEnvOpen,
+    EXIT_DUR_FAST_MS
+  )
+  const chooseDeployEnvPayloadRef = useRef(chooseDeployEnv)
+  if (chooseDeployEnv) chooseDeployEnvPayloadRef.current = chooseDeployEnv
+
+  const envSetupOpen = envSetup !== null
+  const { mounted: envSetupMounted, closing: envSetupClosing } = useDelayedUnmount(
+    envSetupOpen,
+    EXIT_DUR_FAST_MS
+  )
+  const envSetupPayloadRef = useRef(envSetup)
+  if (envSetup) envSetupPayloadRef.current = envSetup
+
   const wizardOpen = wizard !== null
   const { mounted: wizardMounted, closing: wizardClosing } = useDelayedUnmount(wizardOpen, EXIT_DUR_FAST_MS)
   const wizardPayloadRef = useRef(wizard)
   if (wizard) wizardPayloadRef.current = wizard
+
+  const configureEmailsOpen = configureEmailsProjectId !== null
+  const { mounted: configureEmailsMounted, closing: configureEmailsClosing } = useDelayedUnmount(
+    configureEmailsOpen,
+    EXIT_DUR_FAST_MS
+  )
+  const configureEmailsProject =
+    configureEmailsProjectId && settings
+      ? settings.projects.find((p) => p.id === configureEmailsProjectId) ?? null
+      : null
 
   const downloadTemplate = async () => {
     try {
@@ -321,10 +733,10 @@ export default function App() {
 
   const addProject = async () => {
     if (!settings) return
-    const p = newProject()
+    const p = newProjectShell()
     const next = { ...settings, projects: [...settings.projects, p] }
     await persist(next)
-    setDrafts([...drafts, { ...p, passphraseInput: '' }])
+    setDrafts([...drafts, { ...p, passphraseInput: '', environments: [], selectedEnvironmentId: undefined }])
     setSelectedId(p.id)
     setPage('projects')
   }
@@ -403,10 +815,45 @@ export default function App() {
     return project ? effectiveProjectName(project) : null
   }, [settings, loggingProjectId])
 
-  const onDeployCardRequest = useCallback((config: DeployConfig, branch: string) => {
+  const onDeployCardRequest = useCallback((config: DeployConfig, branch: string, environmentId: string) => {
     const project = deployCardProjectRef.current
-    if (project) void requestDeployRef.current(project, config, branch)
+    if (!project) return
+    const envs = ensureProjectEnvironments(project).environments ?? []
+    if (envs.length > 1) {
+      const branchFromCard = branch
+      setChooseDeployEnv({ project, branch: branchFromCard })
+      return
+    }
+    void requestDeployRef.current(project, config, branch, environmentId || envs[0]?.id || '')
   }, [])
+
+  const closeChooseDeployEnv = useCallback(() => setChooseDeployEnv(null), [])
+
+  const continueDeployFromEnvChoice = useCallback(
+    async (environmentId: string) => {
+      const pending = chooseDeployEnvPayloadRef.current
+      if (!pending) return
+      const { project, branch } = pending
+      setChooseDeployEnv(null)
+      setSelectedEnvIds((prev) => ({ ...prev, [project.id]: environmentId }))
+      const env = ensureProjectEnvironments(project).environments?.find((e) => e.id === environmentId)
+      if (!env) {
+        appendLog('✖ Selected environment was not found. Try again.')
+        return
+      }
+      try {
+        const st = await window.deployHub.deploy.configStatus(project.projectPath, env.configRelPath)
+        if (!st.ok || !st.config) {
+          appendLog(`✖ [${env.name}] ${st.error ?? 'No deploy.config.json for this environment.'}`)
+          return
+        }
+        await requestDeployRef.current(project, st.config, branch, environmentId)
+      } catch (ex) {
+        appendLog(`✖ ${(ex as Error).message}`)
+      }
+    },
+    [appendLog]
+  )
 
   const onDeployCardLogs = useCallback(async (config: DeployConfig) => {
     const project = deployCardProjectRef.current
@@ -419,7 +866,8 @@ export default function App() {
     }
     try {
       const pass = await window.deployHub.safe.decrypt(project.protectedPassphrase)
-      const result = await window.deployHub.deploy.logs(project, config, pass)
+      const envId = selectedEnvIds[project.id] ?? project.environments?.[0]?.id ?? ''
+      const result = await window.deployHub.deploy.logs(project, config, pass, envId)
       if (result && !result.ok && result.error) {
         appendLog(`✖ ${result.error}`)
         if (!wasAlreadyStreaming) {
@@ -464,24 +912,64 @@ export default function App() {
     setConfirmDeploy(null)
     if (!payload || payload.dirty || deployBusyRef.current) return
     const token = beginDeployUi(payload.project.id)
-    void runDeployRef.current(payload.project, payload.config, payload.branch, token)
+    void runDeployRef.current(payload.project, payload.config, payload.branch, payload.environmentId, token)
   }, [beginDeployUi])
+
+  const onSelectDeployEnvironment = useCallback((projectId: string, envId: string) => {
+    setSelectedEnvIds((prev) => ({ ...prev, [projectId]: envId }))
+  }, [])
 
   const abortDeploy = useCallback(() => {
     void window.deployHub.deploy.stop()
     appendLog('— Deploy abort requested…')
   }, [appendLog])
 
-  const closeWizard = useCallback(() => setWizard(null), [])
+  const closeEnvSetup = useCallback(() => {
+    bootstrapGeneratedJsonRef.current = null
+    setEnvSetupPendingFolderConfig(false)
+    setEnvSetup(null)
+  }, [])
+
+  const envSetupProject = useMemo(() => {
+    if (!envSetup || !settings) return null
+    const saved = settings.projects.find((p) => p.id === envSetup.projectId) ?? null
+    if (!saved) return null
+    const draft = drafts.find((d) => d.id === saved.id)
+    const projectPath = draft?.projectPath.trim() || saved.projectPath.trim()
+    return { ...saved, projectPath }
+  }, [envSetup, settings, drafts])
+
+  const envSetupCopyFromRelPath = useMemo(() => {
+    if (!envSetup || envSetup.mode !== 'add') return undefined
+    const envs = environmentsForProject(envSetup.projectId)
+    if (!envs.length) return undefined
+    const activeId = resolveActiveEnvironmentId(envSetup.projectId)
+    return envs.find((e) => e.id === activeId)?.configRelPath ?? envs[0]?.configRelPath
+  }, [envSetup, environmentsForProject, resolveActiveEnvironmentId])
+
+  const closeWizard = useCallback(() => {
+    const w = wizardRef.current
+    if (w?.kind === 'bootstrap') {
+      finishProjectBootstrap(null)
+      return
+    }
+    setWizard(null)
+  }, [finishProjectBootstrap])
 
   const onWizardCreated = useCallback(
-    (path: string | null) => {
-      if (!path) return
-      appendLog(`Generated deploy.config.json saved to ${path}`)
-      const dest = wizardRef.current?.project.projectPath
-      if (dest) appendLog(`Copy or move it to: ${dest}`)
+    (result: { savedPath: string | null; generatedJson?: string }) => {
+      const w = wizardRef.current
+      if (w?.kind === 'bootstrap') {
+        finishProjectBootstrap(result.generatedJson ?? null)
+        if (result.generatedJson) {
+          appendLog(`[${effectiveProjectName(w.project)}] Folder selection saved for the next step.`)
+        }
+        return
+      }
+      if (!result.savedPath) return
+      appendLog(`Generated deploy config saved to ${result.savedPath}`)
     },
-    [appendLog]
+    [appendLog, finishProjectBootstrap]
   )
 
   const deployListRows = useMemo(
@@ -524,7 +1012,6 @@ export default function App() {
       outputHeight={outputHeight}
       liveLogsProjectName={liveLogsProjectName}
       deployInProgress={deployBusy && !liveLogsProjectName}
-      onAbortDeploy={abortDeploy}
       onToggleExpanded={toggleOutputExpanded}
       onHeightChange={setOutputHeight}
       onResizing={setLayoutResizing}
@@ -535,29 +1022,11 @@ export default function App() {
     <div ref={appRootRef} className={`app-root${layoutResizing ? ' is-resizing' : ''}`}>
       <header className="toolbar">
         <div className="toolbar-start">
-          <div className="app-brand" data-tooltip="DeployHub" data-tooltip-pos="bottom">
+          <div className="app-brand">
             <img className="app-brand-icon" src="./app-icon.png" width={16} height={16} alt="" decoding="async" />
+            <span className="app-brand-title">DeployHub</span>
           </div>
         </div>
-        {page === 'deploy' && settings && (
-          <div className="toolbar-end">
-            <label className="toolbar-node">
-              <span className="toolbar-node-label">Node</span>
-              <select
-                className="field"
-                value={nodeIndex}
-                aria-label="Node.js version for frontend builds"
-                onChange={(e) => onNodeChange(Number(e.target.value))}
-              >
-                {nodeKeys.map((key, i) => (
-                  <option key={`node-${i}-${key || 'system'}`} value={i}>
-                    {nodeLabels[i]}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-        )}
       </header>
 
       <main className="main-pane">
@@ -611,10 +1080,16 @@ export default function App() {
                       deployBusy={deployBusy}
                       isActiveDeploy={deployingProjectId === detailDeployProject.id}
                       logsBusy={logsBusy}
+                      nodeKeys={nodeKeys}
+                      nodeLabels={nodeLabels}
+                      selectedEnvironmentId={selectedEnvIds[detailDeployProject.id]}
+                      onNodeVersionChange={onProjectNodeChange}
                       onDeploy={onDeployCardRequest}
                       onAbortDeploy={abortDeploy}
                       onLogs={onDeployCardLogs}
                       onLog={appendLog}
+                      onConfigureEmails={() => setConfigureEmailsProjectId(detailDeployProject.id)}
+                      onSelectEnvironment={onSelectDeployEnvironment}
                     />
                   ) : (
                     <DetailEmpty>
@@ -627,8 +1102,11 @@ export default function App() {
             />
         )}
 
-        {page === 'ssh-keys' && (
-          <SshKeysPage
+        {page === 'settings' && settings && (
+          <SettingsPage
+            settings={settings}
+            onSave={persist}
+            onReloadSettings={load}
             onLog={appendLog}
             listWidth={listWidth}
             sidebarNav={sidebarNav}
@@ -657,6 +1135,10 @@ export default function App() {
             onResizing={setLayoutResizing}
             onListWidthCommit={commitSidebarWidth}
             refreshKey={historyRefreshKey}
+            selectedEnvironmentId={selectedId ? selectedEnvIds[selectedId] : undefined}
+            onSelectEnvironment={(envId) => {
+              if (selectedId) onSelectDeployEnvironment(selectedId, envId)
+            }}
           />
         )}
 
@@ -719,6 +1201,14 @@ export default function App() {
                       onChange={changeDraft}
                       onSave={saveSelectedDraft}
                       onRemove={handleRemoveSelectedDraft}
+                      onAddEnvironment={() => void onAddEnvironment(selectedSettingsDraft.id)}
+                      onRenameEnvironment={(envId, name) => void onRenameEnvironment(selectedSettingsDraft.id, envId, name)}
+                      onRemoveEnvironment={(envId) => void onRemoveEnvironment(selectedSettingsDraft.id, envId)}
+                      onChangeEnvUser={(envId, user) => onChangeEnvUser(selectedSettingsDraft.id, envId, user)}
+                      onSelectEnvironment={(envId) => onSelectDeployEnvironment(selectedSettingsDraft.id, envId)}
+                      onProjectFolderPicked={(folderPath) =>
+                        onProjectFolderPicked(selectedSettingsDraft, folderPath)
+                      }
                     />
                   ) : !drafts.length ? (
                     <DetailEmpty>
@@ -742,23 +1232,81 @@ export default function App() {
         )}
       </main>
 
+      {chooseDeployEnvMounted && chooseDeployEnvPayloadRef.current && (
+        <ChooseDeployEnvironmentModal
+          project={chooseDeployEnvPayloadRef.current.project}
+          initialEnvironmentId={
+            selectedEnvIds[chooseDeployEnvPayloadRef.current.project.id]
+          }
+          closing={chooseDeployEnvClosing}
+          onClose={closeChooseDeployEnv}
+          onContinue={(envId) => void continueDeployFromEnvChoice(envId)}
+        />
+      )}
+
       {confirmMounted && confirmDeployPayloadRef.current && (
         <ConfirmDeployModal
           {...confirmDeployPayloadRef.current}
+          pathVersion={nodePathVersion}
           closing={confirmClosing}
           onCancel={closeConfirmDeploy}
           onConfirm={confirmDeployRun}
         />
       )}
 
+      {envSetupMounted && envSetupPayloadRef.current && envSetupProject && (
+        <EnvironmentSetupModal
+          project={envSetupProject}
+          mode={envSetupPayloadRef.current.mode}
+          existingRelPaths={environmentsForProject(envSetupProject.id).map((e) => e.configRelPath)}
+          existingEnvNames={environmentsForProject(envSetupProject.id).map((e) => e.name)}
+          copyFromRelPath={envSetupCopyFromRelPath}
+          hasPendingFolderConfig={envSetupPendingFolderConfig}
+          closing={envSetupClosing}
+          onClose={closeEnvSetup}
+          onComplete={(result) => void completeEnvSetup(envSetupProject.id, result)}
+        />
+      )}
+
       {wizardMounted && wizardPayloadRef.current && (
         <ConfigWizardModal
           projectName={effectiveProjectName(wizardPayloadRef.current.project)}
+          envName={wizardPayloadRef.current.envName}
+          projectPath={wizardPayloadRef.current.projectPath}
+          configRelPath={wizardPayloadRef.current.configRelPath}
           folders={wizardPayloadRef.current.folders}
           suggestions={wizardPayloadRef.current.suggestions}
+          bootstrap={wizardPayloadRef.current.kind === 'bootstrap'}
           closing={wizardClosing}
           onClose={closeWizard}
           onCreated={onWizardCreated}
+        />
+      )}
+
+      {configureEmailsMounted && configureEmailsProject && (
+        <ConfigureDeployEmailsModal
+          project={configureEmailsProject}
+          smtp={settings?.smtp}
+          closing={configureEmailsClosing}
+          onClose={() => setConfigureEmailsProjectId(null)}
+          onSave={(emails) => onSaveDeployEmailSettings(configureEmailsProject.id, emails)}
+        />
+      )}
+
+      {updateModalState && (
+        <UpdateAvailableModal
+          state={updateModalState}
+          onClose={() => setUpdateDismissed(true)}
+          onDownload={() => {
+            void window.deployHub.update.download()
+          }}
+          onInstall={() => {
+            void window.deployHub.update.install()
+          }}
+          onRetryCheck={() => {
+            setUpdateDismissed(false)
+            void window.deployHub.update.check()
+          }}
         />
       )}
 

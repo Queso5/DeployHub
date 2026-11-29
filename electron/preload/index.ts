@@ -2,12 +2,14 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { AppSettings, DeployConfig, SavedProject } from '@shared/types'
 import type { FolderDeploySelection } from '@shared/deployConfigGenerator'
 import type { DeployLogEvent } from '@shared/ipc'
+import type { UpdateStateEvent } from '@shared/updateIpc'
 import type { DeployHistoryEntry } from '@shared/deployHistory'
 
 const api = {
   settings: {
     load: (): Promise<AppSettings> => ipcRenderer.invoke('settings:load'),
     save: (s: AppSettings): Promise<void> => ipcRenderer.invoke('settings:save', s),
+    filePath: (): Promise<string> => ipcRenderer.invoke('settings:filePath'),
     pickBackupRoot: (): Promise<{ ok: true; backupRoot: string } | { ok: false; error: string }> =>
       ipcRenderer.invoke('settings:pickBackupRoot'),
     openInEditor: (): Promise<void> => ipcRenderer.invoke('settings:openInEditor'),
@@ -27,7 +29,15 @@ const api = {
     openFolder: (): Promise<string | null> => ipcRenderer.invoke('dialog:openFolder'),
     openKeyFile: (): Promise<string | null> => ipcRenderer.invoke('dialog:openKeyFile'),
     saveJson: (defaultName: string, content: string): Promise<string | null> =>
-      ipcRenderer.invoke('dialog:saveJson', { defaultName, content })
+      ipcRenderer.invoke('dialog:saveJson', { defaultName, content }),
+    openDeployConfig: (projectPath: string): Promise<string | null> =>
+      ipcRenderer.invoke('dialog:openDeployConfig', { projectPath }),
+    pickDeployConfig: (projectPath?: string) =>
+      ipcRenderer.invoke('dialog:pickDeployConfig', { projectPath }) as Promise<
+        | { absolutePath: string; relPath: string | null }
+        | { error: string }
+        | null
+      >
   },
   git: {
     branches: (projectPath: string) =>
@@ -36,17 +46,24 @@ const api = {
       ipcRenderer.invoke('git:dirty', { projectPath }) as Promise<boolean>
   },
   deploy: {
-    configStatus: (projectPath: string) =>
-      ipcRenderer.invoke('deploy:configExists', { projectPath }) as Promise<{
+    configFromFile: (filePath: string) =>
+      ipcRenderer.invoke('deploy:configFromFile', { filePath }) as Promise<{
         ok: boolean
         summary?: string
         config?: DeployConfig
         error?: string
       }>,
-    run: (project: SavedProject, config: DeployConfig, branch: string, passphrase: string) =>
-      ipcRenderer.invoke('deploy:run', { project, config, branch, passphrase }),
-    logs: (project: SavedProject, config: DeployConfig, passphrase: string) =>
-      ipcRenderer.invoke('deploy:logs', { project, config, passphrase }),
+    configStatus: (projectPath: string, configRelPath?: string) =>
+      ipcRenderer.invoke('deploy:configExists', { projectPath, configRelPath }) as Promise<{
+        ok: boolean
+        summary?: string
+        config?: DeployConfig
+        error?: string
+      }>,
+    run: (project: SavedProject, config: DeployConfig, branch: string, passphrase: string, environmentId: string) =>
+      ipcRenderer.invoke('deploy:run', { project, config, branch, passphrase, environmentId }),
+    logs: (project: SavedProject, config: DeployConfig, passphrase: string, environmentId: string) =>
+      ipcRenderer.invoke('deploy:logs', { project, config, passphrase, environmentId }),
     stop: (): Promise<void> => ipcRenderer.invoke('deploy:stop'),
     onLog: (handler: (ev: DeployLogEvent) => void) => {
       const listener = (_: Electron.IpcRendererEvent, ev: DeployLogEvent) => handler(ev)
@@ -57,18 +74,19 @@ const api = {
     }
   },
   node: {
-    listVersions: (): Promise<string[]> => ipcRenderer.invoke('node:listVersions'),
+    listVersions: (): Promise<{ versions: string[]; pathVersion: string | null }> =>
+      ipcRenderer.invoke('node:listVersions'),
     download: (version: string): Promise<string> => ipcRenderer.invoke('node:download', { version })
   },
   backups: {
     openRoot: (): Promise<{ ok: true } | { ok: false; error: string }> =>
       ipcRenderer.invoke('backups:openRoot'),
-    list: (projectId: string, targetId: string) =>
-      ipcRenderer.invoke('backups:list', { projectId, targetId }) as Promise<
+    list: (projectId: string, environmentId: string, targetId: string) =>
+      ipcRenderer.invoke('backups:list', { projectId, environmentId, targetId }) as Promise<
         import('@shared/backupTypes').BackupListItem[]
       >,
-    openFolder: (projectId: string, targetId: string, backupId: string) =>
-      ipcRenderer.invoke('backups:openFolder', { projectId, targetId, backupId }) as Promise<
+    openFolder: (projectId: string, environmentId: string, targetId: string, backupId: string) =>
+      ipcRenderer.invoke('backups:openFolder', { projectId, environmentId, targetId, backupId }) as Promise<
         { ok: true } | { ok: false; error: string }
       >
   },
@@ -85,6 +103,24 @@ const api = {
     generate: (selections: FolderDeploySelection[]): Promise<string> =>
       ipcRenderer.invoke('config:generate', selections),
     template: (): Promise<string> => ipcRenderer.invoke('config:template')
+  },
+  env: {
+    copyConfig: (projectPath: string, sourceRelPath: string, destRelPath: string) =>
+      ipcRenderer.invoke('env:copyConfig', { projectPath, sourceRelPath, destRelPath }) as Promise<
+        { ok: true } | { ok: false; error: string }
+      >,
+    listConfigCandidates: (projectPath: string, excludeRelPaths?: string[]) =>
+      ipcRenderer.invoke('env:listConfigCandidates', { projectPath, excludeRelPaths }) as Promise<
+        { relPath: string; suggestedName: string }[]
+      >,
+    writeConfig: (projectPath: string, configRelPath: string, content: string) =>
+      ipcRenderer.invoke('env:writeConfig', { projectPath, configRelPath, content }) as Promise<
+        { ok: true } | { ok: false; error: string }
+      >,
+    importConfigFromFile: (projectPath: string, sourceFilePath: string, destRelPath: string) =>
+      ipcRenderer.invoke('env:importConfigFromFile', { projectPath, sourceFilePath, destRelPath }) as Promise<
+        { ok: true } | { ok: false; error: string }
+      >
   },
   sshKeys: {
     list: () =>
@@ -117,6 +153,19 @@ const api = {
     validatePassphrase: (id: string, passphrase: string) =>
       ipcRenderer.invoke('sshKeys:validatePassphrase', { id, passphrase }),
     openPrivateKeyFile: () => ipcRenderer.invoke('dialog:openPrivateKeyFile') as Promise<string | null>
+  },
+  update: {
+    getVersion: (): Promise<string> => ipcRenderer.invoke('update:getVersion'),
+    check: (): Promise<{ ok: true } | { ok: false; error: string }> => ipcRenderer.invoke('update:check'),
+    download: (): Promise<{ ok: true } | { ok: false; error: string }> => ipcRenderer.invoke('update:download'),
+    install: (): Promise<void> => ipcRenderer.invoke('update:install'),
+    onState: (handler: (ev: UpdateStateEvent) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, ev: UpdateStateEvent) => handler(ev)
+      ipcRenderer.on('update:state', listener)
+      return () => {
+        ipcRenderer.removeListener('update:state', listener)
+      }
+    }
   },
   ssh: {
     testConnection: (args: {

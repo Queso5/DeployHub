@@ -41,7 +41,6 @@ import {
   legacyWhitelistForFrontend,
   parseLegacyRemoteProbe
 } from './legacyServerCleanup'
-import { resolveExecStreamClose } from './sshExecStream'
 import {
   buildRemoteDepProbeScript,
   depsManifestChanged,
@@ -94,6 +93,19 @@ export class DeployEngine {
     if (this.abortSignal?.aborted) throw new Error('Deploy cancelled by user.')
   }
 
+  private wireSshAbort(ssh: Client): void {
+    if (!this.abortSignal) return
+    const onAbort = () => {
+      try {
+        ssh.end()
+      } catch {
+        /* ignore */
+      }
+    }
+    this.abortSignal.addEventListener('abort', onAbort, { once: true })
+    ssh.once('close', () => this.abortSignal?.removeEventListener('abort', onAbort))
+  }
+
   validate(): void {
     if (!this.cfg.host?.trim()) throw new Error('deploy.config.json: "host" is empty.')
 
@@ -128,7 +140,7 @@ export class DeployEngine {
     const sshUser = this.cfg.user?.trim() || this.settings.defaultUser?.trim() || ''
     if (!sshUser) {
       throw new Error(
-        'No SSH user configured for this project. Set "user" in deploy.config.json or "Default SSH user" in Projects.'
+        'No SSH user configured. Set "user" in deploy.config.json or SSH user for this environment in Projects.'
       )
     }
   }
@@ -179,26 +191,51 @@ export class DeployEngine {
   ): Promise<{ code: number; stdout: string; stderr: string }> {
     const init = this.cfg.shellInit?.trim() ? this.cfg.shellInit + '\n' : ''
     const cmd = `bash -lc ${this.q(init + script)}`
+    if (this.abortSignal?.aborted) {
+      return Promise.reject(new Error('Deploy cancelled by user.'))
+    }
     return new Promise((resolve, reject) => {
       ssh.exec(cmd, (err, stream) => {
         if (err) return reject(err)
         let stdout = ''
         let stderr = ''
+        let settled = false
+        const finish = (fn: () => void) => {
+          if (settled) return
+          settled = true
+          this.abortSignal?.removeEventListener('abort', onAbort)
+          fn()
+        }
+        const onAbort = () => {
+          try {
+            stream.close()
+          } catch {
+            /* ignore */
+          }
+          finish(() => reject(new Error('Deploy cancelled by user.')))
+        }
         stream.on('data', (d: Buffer) => {
           stdout += d.toString('utf8')
         })
         stream.stderr.on('data', (d: Buffer) => {
           stderr += d.toString('utf8')
         })
+        this.abortSignal?.addEventListener('abort', onAbort, { once: true })
         void resolveExecStreamClose(
           stream as NodeJS.EventEmitter & {
             exitCode?: number | null
             signal?: string | null
             readableEnded?: boolean
           }
-        ).then(({ exitCode }) => {
-          resolve({ code: exitCode ?? 0, stdout, stderr })
-        })
+        )
+          .then(({ exitCode }) => {
+            if (this.abortSignal?.aborted) {
+              finish(() => reject(new Error('Deploy cancelled by user.')))
+              return
+            }
+            finish(() => resolve({ code: exitCode ?? 0, stdout, stderr }))
+          })
+          .catch((e) => finish(() => reject(e)))
       })
     })
   }
@@ -340,7 +377,7 @@ export class DeployEngine {
       if (!existsSync(dir)) throw new Error(`Frontend folder not found: ${dir}`)
 
       this.log(`▶ Building ${f.local}: ${f.build}`)
-      const { code } = await runNpmBuild(f.build, dir, this.log, this.nodeBinPath)
+      const { code } = await runNpmBuild(f.build, dir, this.log, this.nodeBinPath, this.abortSignal)
       if (code !== 0) throw new Error(`Build failed in ${f.local}. Nothing was uploaded.`)
 
       if (!existsSync(join(dir, f.distFolder))) {
@@ -360,7 +397,10 @@ export class DeployEngine {
     const { code, output } = await runProcess(
       'tar',
       ['-czf', archive, '-C', baseDir, ...items],
-      baseDir
+      baseDir,
+      undefined,
+      null,
+      this.abortSignal
     )
     if (code !== 0) throw new Error('Packing failed: ' + output.trim())
     this.tempFiles.push(archive)
@@ -369,7 +409,14 @@ export class DeployEngine {
 
   private async packDistContentsAsync(distDir: string): Promise<string> {
     const archive = join(tmpdir(), `deployhub_${randomBytes(16).toString('hex')}.tgz`)
-    const { code, output } = await runProcess('tar', ['-czf', archive, '-C', distDir, '.'], distDir)
+    const { code, output } = await runProcess(
+      'tar',
+      ['-czf', archive, '-C', distDir, '.'],
+      distDir,
+      undefined,
+      null,
+      this.abortSignal
+    )
     if (code !== 0) throw new Error('Packing failed: ' + output.trim())
     this.tempFiles.push(archive)
     return archive
@@ -605,6 +652,7 @@ export class DeployEngine {
 
       await new Promise<void>((resolve, reject) => {
         const ssh = this.connect()
+        this.wireSshAbort(ssh)
 
         ssh.on('ready', async () => {
           try {
@@ -774,14 +822,40 @@ export class DeployEngine {
   }
 
   private sftpUpload(ssh: Client, localPath: string, remotePath: string): Promise<void> {
+    if (this.abortSignal?.aborted) {
+      return Promise.reject(new Error('Deploy cancelled by user.'))
+    }
     return new Promise((resolve, reject) => {
+      let settled = false
+      const finish = (fn: () => void) => {
+        if (settled) return
+        settled = true
+        this.abortSignal?.removeEventListener('abort', onAbort)
+        fn()
+      }
+      const onAbort = () => {
+        try {
+          rs?.destroy()
+        } catch {
+          /* ignore */
+        }
+        try {
+          ws?.destroy()
+        } catch {
+          /* ignore */
+        }
+        finish(() => reject(new Error('Deploy cancelled by user.')))
+      }
+      let rs: ReturnType<typeof createReadStream> | undefined
+      let ws: NodeJS.WritableStream | undefined
+      this.abortSignal?.addEventListener('abort', onAbort, { once: true })
       ssh.sftp((err, sftp) => {
-        if (err) return reject(err)
-        const rs = createReadStream(localPath)
-        const ws = sftp.createWriteStream(remotePath, { mode: 0o600 })
-        ws.on('close', () => resolve())
-        ws.on('error', reject)
-        rs.on('error', reject)
+        if (err) return finish(() => reject(err))
+        rs = createReadStream(localPath)
+        ws = sftp.createWriteStream(remotePath, { mode: 0o600 })
+        ws.on('close', () => finish(() => resolve()))
+        ws.on('error', (e) => finish(() => reject(e)))
+        rs.on('error', (e) => finish(() => reject(e)))
         rs.pipe(ws)
       })
     })

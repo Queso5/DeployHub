@@ -10,15 +10,19 @@ import { createDeployRunTargetBackup } from './deployRunBackup'
 import { promptBackupFailure, promptLegacyCleanup } from './deployPrompts'
 import { loadSettingsFromDisk, saveSettingsToDisk } from '@shared/settingsStore'
 import { resolveProjectAndTargetSlugs } from './backups/registerIpc'
+import { findEnvironment, resolveEnvBackupSegment } from '@shared/projectEnvironments'
 
 export function buildDeployRunServices(
   getWindow: () => BrowserWindow | null,
   project: SavedProject,
   config: DeployConfig,
-  sendLog: (line: string) => void
+  sendLog: (line: string) => void,
+  environmentId: string = ''
 ): DeployRunServices {
   const settings = loadSettingsFromDisk()
   const displayName = effectiveProjectName(project)
+  const env = findEnvironment(project, environmentId) ?? project.environments?.[0]
+  const envSegment = env ? resolveEnvBackupSegment(env) : environmentId.slice(0, 8) || 'default'
   const declined = settings.legacyOldCleanupDeclinedProjectIds?.includes(project.id) ?? false
   const backupOn = effectiveBackupEnabled(config.backup)
 
@@ -64,12 +68,12 @@ export function buildDeployRunServices(
       const s = loadSettingsFromDisk()
       const root = s.backupRoot?.trim()
       if (!root) return null
-      const slugs = resolveProjectAndTargetSlugs(s, project.id, targetId)
+      const slugs = resolveProjectAndTargetSlugs(s, project.id, environmentId, targetId)
       if (slugs.error) return null
-      const list = listBackupsForTarget(root, slugs.projectSlug, slugs.targetSlug)
+      const list = listBackupsForTarget(root, slugs.projectSlug, slugs.envSegment, slugs.targetSlug)
       const first = list.find((x) => x.verified)
       return first
-        ? `${projectSlug(project.id, displayName)}/${targetSlug(targetId, targetId)}/${first.backupId}`
+        ? `${projectSlug(project.id, displayName)}/${slugs.envSegment}/${targetSlug(targetId, targetId)}/${first.backupId}`
         : null
     }
   }
@@ -87,6 +91,7 @@ export function buildDeployRunServices(
         backupsRoot: root,
         projectId: project.id,
         projectDisplayName: displayName,
+        envSegment,
         host: config.host,
         onWarning: (m) => sendLog(`⚠ ${m}`)
       })
@@ -96,12 +101,13 @@ export function buildDeployRunServices(
       const s = loadSettingsFromDisk()
       const root = s.backupRoot?.trim()
       if (!root) return
-      const slugs = resolveProjectAndTargetSlugs(s, project.id, targetId)
+      const slugs = resolveProjectAndTargetSlugs(s, project.id, environmentId, targetId)
       if (slugs.error) return
       const keep = effectiveBackupKeep(config.backup, s.backupKeep)
       const deleted = await pruneBackupsIo(
         root,
         slugs.projectSlug,
+        slugs.envSegment,
         slugs.targetSlug,
         keep,
         keepId,

@@ -9,11 +9,13 @@ export const settingsBackupFieldsSchema = z.object({
 
 export const backupsListRequestSchema = z.object({
   projectId: z.string().min(1),
+  environmentId: z.string().min(1),
   targetId: z.string().min(1)
 })
 
 export const backupsOpenFolderRequestSchema = z.object({
   projectId: z.string().min(1),
+  environmentId: z.string().min(1),
   targetId: z.string().min(1),
   backupId: z.string().regex(/^\d{8}-\d{6}(-\d+)?$/)
 })

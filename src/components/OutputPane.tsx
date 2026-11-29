@@ -83,7 +83,6 @@ type OutputPaneProps = {
   outputHeight: number
   liveLogsProjectName?: string | null
   deployInProgress?: boolean
-  onAbortDeploy?: () => void
   onToggleExpanded: () => void
   onHeightChange: (h: number) => void
   onResizing?: (active: boolean) => void
@@ -95,7 +94,6 @@ export function OutputPane({
   outputHeight,
   liveLogsProjectName,
   deployInProgress = false,
-  onAbortDeploy,
   onToggleExpanded,
   onHeightChange,
   onResizing
@@ -145,12 +143,6 @@ export function OutputPane({
             <button type="button" className="btn output-stop" onClick={() => window.deployHub.deploy.stop()}>
               <Icon name="stop" />
               Stop logs
-            </button>
-          ) : null}
-          {deployInProgress && onAbortDeploy ? (
-            <button type="button" className="btn btn-danger output-stop" onClick={onAbortDeploy}>
-              <Icon name="stop" />
-              Abort deploy
             </button>
           ) : null}
         </div>

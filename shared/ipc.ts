@@ -7,17 +7,18 @@ import type { BackupListItem } from './backupTypes'
 export type IpcChannels = {
   'settings:load': { request: void; response: AppSettings }
   'settings:save': { request: AppSettings; response: void }
+  'settings:filePath': { request: void; response: string }
   'settings:pickBackupRoot': {
     request: void
     response: { ok: true; backupRoot: string } | { ok: false; error: string }
   }
   'backups:openRoot': { request: void; response: { ok: true } | { ok: false; error: string } }
   'backups:list': {
-    request: { projectId: string; targetId: string }
+    request: { projectId: string; environmentId: string; targetId: string }
     response: BackupListItem[]
   }
   'backups:openFolder': {
-    request: { projectId: string; targetId: string; backupId: string }
+    request: { projectId: string; environmentId: string; targetId: string; backupId: string }
     response: { ok: true } | { ok: false; error: string }
   }
   'safe:encrypt': { request: string; response: string | null }
@@ -31,11 +32,14 @@ export type IpcChannels = {
   'git:dirty': { request: { projectPath: string }; response: boolean }
 
   'deploy:configExists': {
-    request: { projectPath: string }
+    request: { projectPath: string; configRelPath?: string }
     response: { ok: boolean; summary?: string; config?: DeployConfig; error?: string }
   }
 
-  'node:listVersions': { request: void; response: string[] }
+  'node:listVersions': {
+    request: void
+    response: { versions: string[]; pathVersion: string | null }
+  }
   'node:download': { request: { version: string }; response: string }
 
   'deploy:run': {
@@ -44,6 +48,7 @@ export type IpcChannels = {
       config: DeployConfig
       branch: string
       passphrase: string
+      environmentId: string
     }
     response: { ok: boolean; error?: string }
   }
@@ -53,6 +58,7 @@ export type IpcChannels = {
       project: SavedProject
       config: DeployConfig
       passphrase: string
+      environmentId: string
     }
     response: { ok: boolean; error?: string }
   }
@@ -70,6 +76,44 @@ export type IpcChannels = {
   }
 
   'config:template': { request: void; response: string }
+
+  'env:copyConfig': {
+    request: { projectPath: string; sourceRelPath: string; destRelPath: string }
+    response: { ok: boolean; error?: string }
+  }
+
+  'env:listConfigCandidates': {
+    request: { projectPath: string; excludeRelPaths?: string[] }
+    response: { relPath: string; suggestedName: string }[]
+  }
+
+  'env:writeConfig': {
+    request: { projectPath: string; configRelPath: string; content: string }
+    response: { ok: boolean; error?: string }
+  }
+
+  'dialog:openDeployConfig': {
+    request: { projectPath: string }
+    response: string | null
+  }
+
+  'dialog:pickDeployConfig': {
+    request: { projectPath?: string }
+    response:
+      | { absolutePath: string; relPath: string | null }
+      | { error: string }
+      | null
+  }
+
+  'deploy:configFromFile': {
+    request: { filePath: string }
+    response: { ok: boolean; summary?: string; config?: DeployConfig; error?: string }
+  }
+
+  'env:importConfigFromFile': {
+    request: { projectPath: string; sourceFilePath: string; destRelPath: string }
+    response: { ok: boolean; error?: string }
+  }
 
   'history:list': {
     request: { projectId: string }

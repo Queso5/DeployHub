@@ -1,8 +1,6 @@
 import { memo } from 'react'
 import type { KeyRow } from './sshKeyTypes'
 import { Icon } from './Icon'
-import { TrustedHostsPanel } from './TrustedHostsPanel'
-
 type KeyDetails = {
   publicKeyLine: string
   fingerprintDisplay: string
@@ -15,7 +13,6 @@ type Props = {
   publicKeyFieldId: string
   onTest: () => void
   onDelete: () => void
-  onLog: (line: string) => void
 }
 
 export const SshKeyDetail = memo(function SshKeyDetail({
@@ -24,8 +21,7 @@ export const SshKeyDetail = memo(function SshKeyDetail({
   fingerprintFieldId,
   publicKeyFieldId,
   onTest,
-  onDelete,
-  onLog
+  onDelete
 }: Props) {
   return (
     <article className="ssh-key-detail">
@@ -130,7 +126,6 @@ export const SshKeyDetail = memo(function SshKeyDetail({
           </dd>
         </div>
       </dl>
-      <TrustedHostsPanel onLog={onLog} />
     </article>
   )
 })

@@ -8,6 +8,7 @@ type BackupBridgeOpts = {
   backupsRoot: string
   projectId: string
   projectDisplayName: string
+  envSegment: string
   host: string
   onWarning: (line: string) => void
 }
@@ -29,6 +30,7 @@ export function createDeployRunTargetBackup(
       const res = await createBackup({
         backupsRoot: opts.backupsRoot,
         projectSlug: projectSlug(opts.projectId, opts.projectDisplayName),
+        envSegment: opts.envSegment,
         targetSlug: targetSlug(ctx.targetId, ctx.label),
         projectId: opts.projectId,
         targetId: ctx.targetId,

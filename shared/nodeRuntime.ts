@@ -9,6 +9,7 @@ import {
 import { join } from 'path'
 import { pipeline } from 'stream/promises'
 import { arch, homedir, tmpdir } from 'os'
+import { spawnSync } from 'child_process'
 
 export const systemPathChoice = ''
 
@@ -30,20 +31,119 @@ export function isValidVersion(version: string): boolean {
   return versionRx.test(normalizeVersion(version))
 }
 
-export function listInstalledVersions(): string[] {
+function listDeployHubVersions(): string[] {
   if (!existsSync(installRoot)) return []
   return readdirSync(installRoot, { withFileTypes: true })
     .filter((d) => d.isDirectory())
     .map((d) => d.name)
     .filter((n) => existsSync(join(installRoot, n, 'node.exe')))
-    .sort(compareVersionKeysDesc)
+}
+
+function listNvmWindowsVersions(): string[] {
+  const home = process.env.NVM_HOME?.trim()
+  if (!home || !existsSync(home)) return []
+  try {
+    return readdirSync(home, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && /^v\d+\.\d+\.\d+$/i.test(d.name))
+      .map((d) => join(home, d.name))
+      .filter((dir) => existsSync(join(dir, 'node.exe')))
+      .map((dir) => normalizeVersion(dir.split(/[/\\]/).pop() ?? ''))
+      .filter((n) => isValidVersion(n))
+  } catch {
+    return []
+  }
+}
+
+export function listInstalledVersions(): string[] {
+  const seen = new Set<string>()
+  for (const v of [...listDeployHubVersions(), ...listNvmWindowsVersions()]) {
+    if (!seen.has(v)) seen.add(v)
+  }
+  return [...seen].sort(compareVersionKeysDesc)
+}
+
+function readNodeVersionFromExe(command: string, shell = false): string | null {
+  try {
+    const r = spawnSync(command, ['-v'], {
+      encoding: 'utf8',
+      windowsHide: true,
+      shell
+    })
+    if (r.status !== 0 || !r.stdout?.trim()) return null
+    const v = normalizeVersion(r.stdout.trim())
+    return isValidVersion(v) ? v : null
+  } catch {
+    return null
+  }
+}
+
+export function detectSystemNodeVersion(): string | null {
+  const nvmSymlink = process.env.NVM_SYMLINK?.trim()
+  if (nvmSymlink) {
+    const exe = join(nvmSymlink, 'node.exe')
+    if (existsSync(exe)) {
+      const v = readNodeVersionFromExe(exe)
+      if (v) return v
+    }
+  }
+
+  let v = readNodeVersionFromExe('node')
+  if (v) return v
+
+  if (process.platform === 'win32') {
+    v = readNodeVersionFromExe('node', true)
+    if (v) return v
+
+    const where = spawnSync('where.exe', ['node'], { encoding: 'utf8', windowsHide: true })
+    if (where.status === 0 && where.stdout?.trim()) {
+      const first = where.stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find((line) => line.length > 0 && !line.includes('where.exe'))
+      if (first) {
+        v = readNodeVersionFromExe(first)
+        if (v) return v
+      }
+    }
+  }
+
+  return null
 }
 
 export function getBinDirectory(selectedVersion?: string | null): string | null {
   if (!selectedVersion?.trim()) return null
   const ver = normalizeVersion(selectedVersion)
-  const dir = join(installRoot, ver)
-  return existsSync(join(dir, 'node.exe')) ? dir : null
+  const deployHubDir = join(installRoot, ver)
+  if (existsSync(join(deployHubDir, 'node.exe'))) return deployHubDir
+
+  const nvmHome = process.env.NVM_HOME?.trim()
+  if (nvmHome) {
+    for (const dirName of [`v${ver}`, ver]) {
+      const dir = join(nvmHome, dirName)
+      if (existsSync(join(dir, 'node.exe'))) return dir
+    }
+  }
+  return null
+}
+
+/** Returns bin directory for explicit version, or null for system PATH. Throws if unusable. */
+export function ensureNodeForBuild(selectedVersion?: string | null): string | null {
+  const explicit = selectedVersion?.trim()
+  if (!explicit) {
+    if (!detectSystemNodeVersion()) {
+      throw new Error(
+        'Node.js was not found on system PATH. Install Node.js or pick an installed version for this project.'
+      )
+    }
+    return null
+  }
+  const dir = getBinDirectory(explicit)
+  if (!dir) {
+    throw new Error(
+      `Node.js ${normalizeVersion(explicit)} is not installed. Pick another version or use System PATH.`
+    )
+  }
+  return dir
 }
 
 export function describeSelection(selectedVersion?: string | null): string {

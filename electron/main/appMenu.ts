@@ -6,6 +6,8 @@ import {
   saveSettingsToDisk,
   settingsFilePath
 } from '@shared/settingsStore'
+import { zoomInMenuClick, zoomOutMenuClick, zoomResetMenuClick } from './zoomShortcuts'
+import { requestUpdateCheckFromMenu } from './autoUpdate'
 
 export function openSettingsJsonInEditor(): void {
   const path = settingsFilePath()
@@ -59,8 +61,54 @@ export function installAppMenu(): void {
       : []),
     { label: 'File', submenu: fileSubmenu },
     { role: 'editMenu' },
-    { role: 'viewMenu' },
-    { role: 'windowMenu' }
+    {
+      label: 'View',
+      submenu: [
+        { role: 'reload' },
+        { type: 'separator' },
+        {
+          label: 'Reset Zoom',
+          accelerator: 'CommandOrControl+0',
+          click: zoomResetMenuClick
+        },
+        {
+          label: 'Zoom In',
+          accelerator: 'CommandOrControl+=',
+          click: zoomInMenuClick
+        },
+        {
+          label: 'Zoom In',
+          accelerator: 'CommandOrControl+numadd',
+          visible: false,
+          click: zoomInMenuClick
+        },
+        {
+          label: 'Zoom Out',
+          accelerator: 'CommandOrControl+-',
+          click: zoomOutMenuClick
+        },
+        {
+          label: 'Zoom Out',
+          accelerator: 'CommandOrControl+numsub',
+          visible: false,
+          click: zoomOutMenuClick
+        },
+        { type: 'separator' },
+        { role: 'togglefullscreen' }
+      ]
+    },
+    { role: 'windowMenu' },
+  {
+    label: 'Help',
+    submenu: [
+      {
+        label: 'Check for updates…',
+        click: () => {
+          requestUpdateCheckFromMenu()
+        }
+      }
+    ]
+  }
   ]
 
   Menu.setApplicationMenu(Menu.buildFromTemplate(template))

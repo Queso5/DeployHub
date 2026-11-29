@@ -1,13 +1,13 @@
 import { memo } from 'react'
 import { Icon, type IconName } from './Icon'
 
-export type AppPage = 'deploy' | 'projects' | 'history' | 'ssh-keys'
+export type AppPage = 'deploy' | 'projects' | 'history' | 'settings'
 
 const ITEMS: { id: AppPage; label: string; icon: IconName }[] = [
   { id: 'deploy', label: 'Deploy', icon: 'rocket' },
   { id: 'projects', label: 'Projects', icon: 'repo' },
   { id: 'history', label: 'History', icon: 'clock' },
-  { id: 'ssh-keys', label: 'SSH Keys', icon: 'key' }
+  { id: 'settings', label: 'Settings', icon: 'gear' }
 ]
 
 type Props = {

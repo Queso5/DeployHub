@@ -1,12 +1,16 @@
 import type { DeployConfig, SavedProject } from '@shared/types'
 import { effectiveProjectName } from '@shared/types'
+import { describeSelection } from '@shared/nodeLabels'
 import { Modal, ModalActions } from './Modal'
 
 type Props = {
   project: SavedProject
   config: DeployConfig
   branch: string
+  pathVersion?: string | null
   dirty: boolean
+  environmentId: string
+  environmentName: string
   closing?: boolean
   onConfirm: () => void
   onCancel: () => void
@@ -16,7 +20,10 @@ export function ConfirmDeployModal({
   project,
   config,
   branch,
+  pathVersion,
   dirty,
+  environmentId: _environmentId,
+  environmentName,
   closing,
   onConfirm,
   onCancel
@@ -37,15 +44,19 @@ export function ConfirmDeployModal({
     )
   }
 
+  const nodeLine =
+    config.frontends.length > 0
+      ? `Node build: ${describeSelection(project.buildNodeVersion ?? null, pathVersion)}\n`
+      : ''
+  const envLine = environmentName ? `Environment: ${environmentName}\n` : ''
   const body = `Project:    ${effectiveProjectName(project)}
-Branch:     ${branch}
-Server:     ${config.host}
+${envLine}Branch:     ${branch}
+${nodeLine}Server:     ${config.host}
 Frontends:  ${config.frontends.map((f) => f.local).join(', ') || '—'}
 Backends:   ${config.backends.map((b) => b.local).join(', ') || '—'}`
 
   return (
     <Modal title="Confirm deployment" onClose={onCancel} closing={closing}>
-      <p className="text-muted text-sm">Review targets before continuing. Cancel closes this dialog without deploying.</p>
       <pre>{body}</pre>
       <ModalActions>
         <button type="button" className="btn" onClick={onCancel}>

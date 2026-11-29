@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'fs'
 import { join } from 'path'
 import { homedir } from 'os'
 import type { AppSettings } from './types'
-import { migrateLegacyIfNeeded } from './types'
+import { migrateLegacyIfNeeded, migrateProjectEnvironments } from './types'
 
 export function settingsFilePath(): string {
   const base =
@@ -26,9 +26,12 @@ export function loadSettingsFromDisk(): AppSettings {
         lastProject: raw.lastProject,
         backupRoot: raw.backupRoot ?? null,
         backupKeep: raw.backupKeep,
-        legacyOldCleanupDeclinedProjectIds: raw.legacyOldCleanupDeclinedProjectIds ?? []
+        legacyOldCleanupDeclinedProjectIds: raw.legacyOldCleanupDeclinedProjectIds ?? [],
+        smtp: raw.smtp
       }
-      const migrated = migrateLegacyIfNeeded(settings)
+      let migrated = migrateLegacyIfNeeded(settings)
+      if (migrateGlobalNodeToProjects(settings)) migrated = true
+      if (migrateProjectEnvironments(settings)) migrated = true
       if (migrated) saveSettingsToDisk(settings)
       return settings
     }
@@ -36,6 +39,19 @@ export function loadSettingsFromDisk(): AppSettings {
     /* corrupt */
   }
   return { projects: [], sshKeys: [], knownHosts: {} }
+}
+
+function migrateGlobalNodeToProjects(settings: AppSettings): boolean {
+  const global = settings.selectedNodeVersion?.trim()
+  if (!global) return false
+  let changed = false
+  for (const p of settings.projects) {
+    if (p.buildNodeVersion === undefined) {
+      p.buildNodeVersion = global
+      changed = true
+    }
+  }
+  return changed
 }
 
 export function saveSettingsToDisk(settings: AppSettings): void {

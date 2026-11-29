@@ -34,6 +34,7 @@ export type RemoteBackupExec = {
 export type CreateBackupInput = {
   backupsRoot: string
   projectSlug: string
+  envSegment: string
   targetSlug: string
   projectId: string
   targetId: string
@@ -80,7 +81,7 @@ export async function createBackup(input: CreateBackupInput): Promise<CreateBack
 }
 
 async function createBackupUnlocked(input: CreateBackupInput): Promise<CreateBackupResult> {
-  const targetDir = resolveTargetBackupsDir(input.backupsRoot, input.projectSlug, input.targetSlug)
+  const targetDir = resolveTargetBackupsDir(input.backupsRoot, input.projectSlug, input.envSegment, input.targetSlug)
   mkdirSync(targetDir, { recursive: true })
   removeStalePartials(targetDir)
 
