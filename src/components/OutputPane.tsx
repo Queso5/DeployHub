@@ -81,8 +81,9 @@ type OutputPaneProps = {
   layoutTargetRef?: RefObject<HTMLElement | null>
   outputExpanded: boolean
   outputHeight: number
-  outputStatus: string
   liveLogsProjectName?: string | null
+  deployInProgress?: boolean
+  onAbortDeploy?: () => void
   onToggleExpanded: () => void
   onHeightChange: (h: number) => void
   onResizing?: (active: boolean) => void
@@ -92,8 +93,9 @@ export function OutputPane({
   sectionId,
   outputExpanded,
   outputHeight,
-  outputStatus,
   liveLogsProjectName,
+  deployInProgress = false,
+  onAbortDeploy,
   onToggleExpanded,
   onHeightChange,
   onResizing
@@ -118,40 +120,43 @@ export function OutputPane({
           onLayoutCommit={(h) => saveStoredLayout({ outputHeight: h })}
         />
       )}
-      <div className="output-header">
-        <button
-          type="button"
-          className="btn output-toggle"
-          onClick={onToggleExpanded}
-          aria-expanded={outputExpanded}
-          aria-controls={sectionId}
-        >
-          <Icon
-            name="chevron-down"
-            className={`output-toggle-chevron${!outputExpanded ? ' is-collapsed' : ''}`}
-          />
-          Output
-        </button>
-        <span className="row-grow output-status" role="status" aria-live="polite">
-          {outputStatus}
-        </span>
-        {liveLogsProjectName ? (
-          <span
-            className="output-log-project tooltip-host"
-            data-tooltip={liveLogsProjectName}
-            title={liveLogsProjectName}
+      <div
+        className={`output-header${liveLogsProjectName ? ' is-live-logs' : ''}${deployInProgress ? ' is-deploying' : ''}`}
+      >
+        <div className="output-header-start">
+          <button
+            type="button"
+            className="btn btn-icon output-expand"
+            onClick={onToggleExpanded}
+            aria-expanded={outputExpanded}
+            aria-controls={sectionId}
+            aria-label={outputExpanded ? 'Collapse terminal' : 'Expand terminal'}
+            title={outputExpanded ? 'Collapse terminal' : 'Expand terminal'}
           >
-            <Icon name="terminal" />
-            <span className="truncate">{liveLogsProjectName}</span>
-          </span>
-        ) : null}
-        <button type="button" className="btn" onClick={() => window.deployHub.deploy.stop()}>
-          <Icon name="stop" />
-          Stop logs
-        </button>
+            <Icon
+              name="chevron-down"
+              className={`output-expand-chevron${!outputExpanded ? ' is-collapsed' : ''}`}
+            />
+          </button>
+          <span className="output-header-title">Terminal</span>
+        </div>
+        <div className="output-header-actions">
+          {liveLogsProjectName ? (
+            <button type="button" className="btn output-stop" onClick={() => window.deployHub.deploy.stop()}>
+              <Icon name="stop" />
+              Stop logs
+            </button>
+          ) : null}
+          {deployInProgress && onAbortDeploy ? (
+            <button type="button" className="btn btn-danger output-stop" onClick={onAbortDeploy}>
+              <Icon name="stop" />
+              Abort deploy
+            </button>
+          ) : null}
+        </div>
       </div>
       {outputExpanded && (
-        <pre ref={logRef} className="output-log" aria-label="Deploy output log">
+        <pre ref={logRef} className="output-log" aria-label="Terminal log">
           {logText}
         </pre>
       )}

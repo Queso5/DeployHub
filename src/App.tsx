@@ -13,12 +13,13 @@ import { DeployHistoryPage } from './components/DeployHistoryPage'
 import { Icon } from './components/Icon'
 import { Spinner } from './components/Spinner'
 import { OutputPane } from './components/OutputPane'
+import { SidebarNav, type AppPage } from './components/SidebarNav'
 import { logStore } from './logStore'
 import { clearBranchCache } from './branchCache'
 import { loadStoredLayout, saveStoredLayout } from './layoutStorage'
 import { EXIT_DUR_FAST_MS, useDelayedUnmount } from './useDelayedUnmount'
 
-type Page = 'deploy' | 'projects' | 'history' | 'ssh-keys'
+type Page = AppPage
 
 const OUTPUT_MIN = 88
 const OUTPUT_MAX = 520
@@ -38,9 +39,10 @@ export default function App() {
   const [deployingProjectId, setDeployingProjectId] = useState<string | null>(null)
   const [loggingProjectId, setLoggingProjectId] = useState<string | null>(null)
   const deployBusyRef = useRef(deployBusy)
+  const deployingProjectIdRef = useRef<string | null>(null)
+  const deployRunTokenRef = useRef(0)
   const [logsBusy, setLogsBusy] = useState(false)
   const logsBusyRef = useRef(logsBusy)
-  const [outputStatus, setOutputStatus] = useState('Ready')
   const [outputExpanded, setOutputExpanded] = useState(!initialLayout.outputCollapsed)
   const [outputHeight, setOutputHeight] = useState(initialLayout.outputHeight)
   const [listWidth, setListWidth] = useState(initialLayout.sidebarWidth)
@@ -75,6 +77,10 @@ export default function App() {
   }, [deployBusy])
 
   useEffect(() => {
+    deployingProjectIdRef.current = deployingProjectId
+  }, [deployingProjectId])
+
+  useEffect(() => {
     logsBusyRef.current = logsBusy
   }, [logsBusy])
 
@@ -85,7 +91,6 @@ export default function App() {
     if (prevDeployProjectRef.current === selectedId) return
     prevDeployProjectRef.current = selectedId
     logStore.clear()
-    setOutputStatus('Ready')
   }, [page, selectedId, deployBusy, logsBusy])
 
   const appendLog = useCallback((line: string) => {
@@ -94,10 +99,8 @@ export default function App() {
       logsBusyRef.current = false
       setLogsBusy(false)
       setLoggingProjectId(null)
-      setOutputStatus('Ready')
       return
     }
-    if (deployBusyRef.current) setOutputStatus('Deploy in progress…')
   }, [])
 
   useEffect(() => {
@@ -154,6 +157,7 @@ export default function App() {
   }
 
   const selectListId = useCallback((id: string) => {
+    if (deployBusyRef.current) return
     setSelectedId((prev) => {
       if (
         prev !== id &&
@@ -162,7 +166,6 @@ export default function App() {
         !logsBusyRef.current
       ) {
         logStore.clear()
-        setOutputStatus('Ready')
         prevDeployProjectRef.current = id
       }
       return id
@@ -245,29 +248,40 @@ export default function App() {
     appendLog(`Node.js for frontend builds: ${describeSelection(next.selectedNodeVersion)}`)
   }
 
-  const runDeploy = async (project: SavedProject, config: DeployConfig, branch: string) => {
+  const beginDeployUi = useCallback((projectId: string) => {
+    const token = ++deployRunTokenRef.current
     deployBusyRef.current = true
+    deployingProjectIdRef.current = projectId
     setDeployBusy(true)
-    setDeployingProjectId(project.id)
-    setOutputStatus('Deploy in progress…')
+    setDeployingProjectId(projectId)
+    return token
+  }, [])
+
+  const runDeploy = async (
+    project: SavedProject,
+    config: DeployConfig,
+    branch: string,
+    runToken?: number
+  ) => {
+    const token = runToken ?? beginDeployUi(project.id)
     try {
       const pass = await window.deployHub.safe.decrypt(project.protectedPassphrase)
       const result = await window.deployHub.deploy.run(project, config, branch, pass)
+      if (deployRunTokenRef.current !== token) return
       setHistoryRefreshKey((k) => k + 1)
       if (result?.ok) {
         clearBranchCache(project.projectPath)
-        const logName = effectiveProjectName(project)
         logsBusyRef.current = true
         setLogsBusy(true)
         setLoggingProjectId(project.id)
-        setOutputStatus(`Live logs · ${logName}`)
       }
     } finally {
+      if (deployRunTokenRef.current !== token) return
       logStore.flushNow()
       deployBusyRef.current = false
+      deployingProjectIdRef.current = null
       setDeployBusy(false)
       setDeployingProjectId(null)
-      if (!logsBusyRef.current) setOutputStatus('Ready')
     }
   }
 
@@ -355,7 +369,15 @@ export default function App() {
     return settings.projects.find((p) => p.id === selectedId) ?? null
   }, [settings, selectedId])
 
-  deployCardProjectRef.current = page === 'deploy' ? selectedDeployProject : null
+  const detailDeployProject = useMemo(() => {
+    if (!settings) return null
+    if (deployingProjectId) {
+      return settings.projects.find((p) => p.id === deployingProjectId) ?? selectedDeployProject
+    }
+    return selectedDeployProject
+  }, [settings, deployingProjectId, selectedDeployProject])
+
+  deployCardProjectRef.current = page === 'deploy' ? detailDeployProject : null
 
   const filteredSettingsDrafts = useMemo(() => {
     const query = searchSettings.trim().toLowerCase()
@@ -390,12 +412,10 @@ export default function App() {
     const project = deployCardProjectRef.current
     if (!project) return
     const wasAlreadyStreaming = logsBusyRef.current
-    const name = effectiveProjectName(project)
     if (!wasAlreadyStreaming) {
       logsBusyRef.current = true
       setLogsBusy(true)
       setLoggingProjectId(project.id)
-      setOutputStatus(`Live logs · ${name}`)
     }
     try {
       const pass = await window.deployHub.safe.decrypt(project.protectedPassphrase)
@@ -406,7 +426,6 @@ export default function App() {
           logsBusyRef.current = false
           setLogsBusy(false)
           setLoggingProjectId(null)
-          setOutputStatus(deployBusyRef.current ? 'Deploy in progress…' : 'Ready')
         }
       }
     } finally {
@@ -414,7 +433,6 @@ export default function App() {
         logsBusyRef.current = false
         setLogsBusy(false)
         setLoggingProjectId(null)
-        setOutputStatus(deployBusyRef.current ? 'Deploy in progress…' : 'Ready')
       }
     }
   }, [appendLog])
@@ -423,7 +441,7 @@ export default function App() {
     if (selectedSettingsDraft) void removeDraft(selectedSettingsDraft)
   }, [selectedSettingsDraft])
 
-  const appStyle = useMemo(
+  const outputLayoutStyle = useMemo(
     () =>
       ({
         '--output-height': outputExpanded ? `${outputHeight}px` : 'var(--output-collapsed-height)'
@@ -442,11 +460,17 @@ export default function App() {
   const closeConfirmDeploy = useCallback(() => setConfirmDeploy(null), [])
 
   const confirmDeployRun = useCallback(() => {
-    setConfirmDeploy((c) => {
-      if (c) void runDeployRef.current(c.project, c.config, c.branch)
-      return null
-    })
-  }, [])
+    const payload = confirmDeployPayloadRef.current
+    setConfirmDeploy(null)
+    if (!payload || payload.dirty || deployBusyRef.current) return
+    const token = beginDeployUi(payload.project.id)
+    void runDeployRef.current(payload.project, payload.config, payload.branch, token)
+  }, [beginDeployUi])
+
+  const abortDeploy = useCallback(() => {
+    void window.deployHub.deploy.stop()
+    appendLog('— Deploy abort requested…')
+  }, [appendLog])
 
   const closeWizard = useCallback(() => setWizard(null), [])
 
@@ -491,55 +515,29 @@ export default function App() {
     [filteredSettingsDrafts, selectedId, selectListId]
   )
 
+  const sidebarNav = <SidebarNav page={page} onPage={setPage} />
+
+  const outputPane = (
+    <OutputPane
+      sectionId={outputPaneId}
+      outputExpanded={outputExpanded}
+      outputHeight={outputHeight}
+      liveLogsProjectName={liveLogsProjectName}
+      deployInProgress={deployBusy && !liveLogsProjectName}
+      onAbortDeploy={abortDeploy}
+      onToggleExpanded={toggleOutputExpanded}
+      onHeightChange={setOutputHeight}
+      onResizing={setLayoutResizing}
+    />
+  )
+
   return (
-    <div
-      ref={appRootRef}
-      className={`app-root${layoutResizing ? ' is-resizing' : ''}`}
-      style={appStyle}
-    >
+    <div ref={appRootRef} className={`app-root${layoutResizing ? ' is-resizing' : ''}`}>
       <header className="toolbar">
         <div className="toolbar-start">
           <div className="app-brand" data-tooltip="DeployHub" data-tooltip-pos="bottom">
             <img className="app-brand-icon" src="./app-icon.png" width={16} height={16} alt="" decoding="async" />
           </div>
-          <nav className="nav-tabs" aria-label="Pages">
-            <button
-              type="button"
-              className="nav-tab"
-              aria-current={page === 'deploy' ? 'page' : undefined}
-              onClick={() => setPage('deploy')}
-            >
-              <Icon name="rocket" />
-              Deploy
-            </button>
-            <button
-              type="button"
-              className="nav-tab"
-              aria-current={page === 'projects' ? 'page' : undefined}
-              onClick={() => setPage('projects')}
-            >
-              <Icon name="repo" />
-              Projects
-            </button>
-            <button
-              type="button"
-              className="nav-tab"
-              aria-current={page === 'history' ? 'page' : undefined}
-              onClick={() => setPage('history')}
-            >
-              <Icon name="clock" />
-              History
-            </button>
-            <button
-              type="button"
-              className="nav-tab"
-              aria-current={page === 'ssh-keys' ? 'page' : undefined}
-              onClick={() => setPage('ssh-keys')}
-            >
-              <Icon name="key" />
-              SSH Keys
-            </button>
-          </nav>
         </div>
         {page === 'deploy' && settings && (
           <div className="toolbar-end">
@@ -573,6 +571,10 @@ export default function App() {
         {page === 'deploy' && settings && (
             <SplitView
               listWidth={listWidth}
+              sidebarNav={sidebarNav}
+              output={outputPane}
+              outputStyle={outputLayoutStyle}
+              layoutResizing={layoutResizing}
               onListWidthChange={setListWidth}
               onResizing={setLayoutResizing}
               onListWidthCommit={commitSidebarWidth}
@@ -602,13 +604,15 @@ export default function App() {
               }
               detail={
                 <DetailPane>
-                  {selectedDeployProject ? (
+                  {detailDeployProject ? (
                     <ProjectDeployCard
-                      key={selectedDeployProject.id}
-                      project={selectedDeployProject}
+                      key={detailDeployProject.id}
+                      project={detailDeployProject}
                       deployBusy={deployBusy}
+                      isActiveDeploy={deployingProjectId === detailDeployProject.id}
                       logsBusy={logsBusy}
                       onDeploy={onDeployCardRequest}
+                      onAbortDeploy={abortDeploy}
                       onLogs={onDeployCardLogs}
                       onLog={appendLog}
                     />
@@ -627,6 +631,10 @@ export default function App() {
           <SshKeysPage
             onLog={appendLog}
             listWidth={listWidth}
+            sidebarNav={sidebarNav}
+            output={outputPane}
+            outputStyle={outputLayoutStyle}
+            layoutResizing={layoutResizing}
             onListWidthChange={setListWidth}
             onResizing={setLayoutResizing}
             onListWidthCommit={commitSidebarWidth}
@@ -641,6 +649,10 @@ export default function App() {
             onSearchChange={setSearchHistory}
             onSelectId={selectListId}
             listWidth={listWidth}
+            sidebarNav={sidebarNav}
+            output={outputPane}
+            outputStyle={outputLayoutStyle}
+            layoutResizing={layoutResizing}
             onListWidthChange={setListWidth}
             onResizing={setLayoutResizing}
             onListWidthCommit={commitSidebarWidth}
@@ -651,6 +663,10 @@ export default function App() {
         {page === 'projects' && (
             <SplitView
               listWidth={listWidth}
+              sidebarNav={sidebarNav}
+              output={outputPane}
+              outputStyle={outputLayoutStyle}
+              layoutResizing={layoutResizing}
               onListWidthChange={setListWidth}
               onResizing={setLayoutResizing}
               onListWidthCommit={commitSidebarWidth}
@@ -668,9 +684,14 @@ export default function App() {
                         value={searchSettings}
                         onChange={(e) => setSearchSettings(e.target.value)}
                       />
-                      <button type="button" className="btn btn-primary btn-compact" onClick={addProject}>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-icon btn-compact"
+                        onClick={addProject}
+                        aria-label="Add project"
+                        title="Add project"
+                      >
                         <Icon name="plus" />
-                        <span>Add project</span>
                       </button>
                     </div>
                   }
@@ -720,18 +741,6 @@ export default function App() {
           </div>
         )}
       </main>
-
-      <OutputPane
-        sectionId={outputPaneId}
-        layoutTargetRef={appRootRef}
-        outputExpanded={outputExpanded}
-        outputHeight={outputHeight}
-        outputStatus={outputStatus}
-        liveLogsProjectName={liveLogsProjectName}
-        onToggleExpanded={toggleOutputExpanded}
-        onHeightChange={setOutputHeight}
-        onResizing={setLayoutResizing}
-      />
 
       {confirmMounted && confirmDeployPayloadRef.current && (
         <ConfirmDeployModal

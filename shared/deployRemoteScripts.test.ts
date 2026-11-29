@@ -17,7 +17,15 @@ describe('quoteShellSingle', () => {
     const q = quoteShellSingle(raw)
     expect(q.startsWith("'") && q.endsWith("'")).toBe(true)
     expect(q).toContain(`'\\''`)
-    expect(buildFrontendInstallScript({ target: raw, folderName: 'dist', tmpArchive: '/tmp/a.tgz' })).toContain(q)
+    expect(
+      buildFrontendInstallScript({
+        target: raw,
+        tmpArchive: '/tmp/a.tgz',
+        items: [{ name: 'dist', kind: 'dir' }],
+        archiveDirs: ['dist'],
+        archiveFiles: []
+      })
+    ).toContain(q)
   })
 })
 
@@ -25,8 +33,10 @@ describe('buildFrontendInstallScript', () => {
   it('matches snapshot', () => {
     const script = buildFrontendInstallScript({
       target: '/var/www/app',
-      folderName: 'dist',
-      tmpArchive: '/tmp/deployhub_abc.tgz'
+      tmpArchive: '/tmp/deployhub_abc.tgz',
+      items: [{ name: 'dist', kind: 'dir' }],
+      archiveDirs: ['dist'],
+      archiveFiles: []
     })
     expect(script).toMatchSnapshot()
     expect(script).toContain('refusing unsafe target path')
@@ -37,8 +47,10 @@ describe('buildFrontendInstallScript', () => {
   it('quotes paths with spaces', () => {
     const script = buildFrontendInstallScript({
       target: '/var/www/my app',
-      folderName: 'dist',
-      tmpArchive: '/tmp/x t.gz'
+      tmpArchive: '/tmp/x t.gz',
+      items: [{ name: 'dist', kind: 'dir' }],
+      archiveDirs: ['dist'],
+      archiveFiles: []
     })
     expect(script).toContain("'/var/www/my app'")
     expect(script).toContain("'/tmp/x t.gz'")

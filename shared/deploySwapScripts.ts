@@ -344,6 +344,11 @@ export function buildRollbackScript(target: string, plan: readonly RollbackPlanI
   ].join('\n')
 }
 
+/** True when remote install script finished the swap (emitted on stderr before exit 0). */
+export function installSwapAsideReady(combinedOutput: string): boolean {
+  return combinedOutput.includes('ASIDE_READY:')
+}
+
 export function parseInstallPlan(stdout: string): RollbackPlanItem[] {
   const out: RollbackPlanItem[] = []
   for (const line of stdout.split(/\r?\n/)) {

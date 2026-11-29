@@ -44,14 +44,15 @@ Frontends:  ${config.frontends.map((f) => f.local).join(', ') || '—'}
 Backends:   ${config.backends.map((b) => b.local).join(', ') || '—'}`
 
   return (
-    <Modal title="Deploy to production?" onClose={onCancel} closing={closing}>
+    <Modal title="Confirm deployment" onClose={onCancel} closing={closing}>
+      <p className="text-muted text-sm">Review targets before continuing. Cancel closes this dialog without deploying.</p>
       <pre>{body}</pre>
       <ModalActions>
         <button type="button" className="btn" onClick={onCancel}>
           Cancel
         </button>
         <button type="button" className="btn btn-primary" onClick={onConfirm}>
-          Deploy
+          Continue
         </button>
       </ModalActions>
     </Modal>

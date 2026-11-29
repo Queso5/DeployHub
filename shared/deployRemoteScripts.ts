@@ -39,8 +39,10 @@ export const BACKEND_RESTORE_EXIT_NO_PREVIOUS = ROLLBACK_EXIT_NO_ASIDE
 
 export type FrontendInstallScriptOpts = {
   target: string
-  folderName: string
   tmpArchive: string
+  items: readonly InstallSwapItem[]
+  archiveDirs: readonly string[]
+  archiveFiles: readonly string[]
 }
 
 export type BackendInstallScriptOpts = {
@@ -55,13 +57,12 @@ export type BackendInstallScriptOpts = {
 }
 
 export function buildFrontendInstallScript(opts: FrontendInstallScriptOpts): string {
-  const items: InstallSwapItem[] = [{ name: opts.folderName, kind: 'dir' }]
   return buildInstallScript({
     target: opts.target,
     tmpArchive: opts.tmpArchive,
-    items,
-    archiveDirs: [opts.folderName],
-    archiveFiles: []
+    items: [...opts.items],
+    archiveDirs: [...opts.archiveDirs],
+    archiveFiles: [...opts.archiveFiles]
   })
 }
 

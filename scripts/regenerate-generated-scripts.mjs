@@ -49,8 +49,10 @@ sections.push(
   fence(
     buildFrontendInstallScript({
       target: '/var/www/app/frontend',
-      folderName: 'dist',
-      tmpArchive: '/tmp/deployhub_REDACTED.tgz'
+      tmpArchive: '/tmp/deployhub_REDACTED.tgz',
+      items: [{ name: 'dist', kind: 'dir' }],
+      archiveDirs: ['dist'],
+      archiveFiles: []
     })
   ),
   ''

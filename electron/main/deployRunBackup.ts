@@ -18,10 +18,10 @@ export function createDeployRunTargetBackup(
   return async (_ssh: Client, exec: RemoteBackupExec, ctx: TargetBackupContext): Promise<TargetBackupResult> => {
     const script = buildRemoteExistingItemsProbe(ctx.remoteRoot, ctx.plannedItems)
     const probe = await exec.execCapture(script)
-    if (probe.code !== 0) {
+    const existing = parseRemoteExistingItems(probe.stdout)
+    if (probe.code !== 0 && !existing.length) {
       return { status: 'failed', error: `Could not probe remote paths: ${probe.stderr} ${probe.stdout}`.trim() }
     }
-    const existing = parseRemoteExistingItems(probe.stdout)
     if (!existing.length) {
       return { status: 'skipped', reason: 'nothing-to-back-up' }
     }

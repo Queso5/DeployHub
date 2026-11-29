@@ -4,6 +4,11 @@ import { tmpdir } from 'os'
 import { randomBytes } from 'crypto'
 import { Client, type ConnectConfig } from 'ssh2'
 import type { DeployConfig, BackendItem, FrontendItem } from './types'
+import {
+  effectiveFrontendRemoteLayout,
+  listFrontendDistManifest,
+  validateFrontendLayoutConfig
+} from './frontendRemoteLayout'
 import type { TargetBackupContext } from './deployRunServices'
 import { buildBackupContextForBackend, buildBackupContextForFrontend } from './deployTargetBackup'
 import { runNpmBuild, runProcess } from './processRunner'
@@ -24,7 +29,10 @@ import {
   quoteShellSingle,
   type RollbackPlanItem
 } from './deployRemoteScripts'
+import { installSwapAsideReady } from './deploySwapScripts'
+import type { InstallSwapItem } from './deploySwapScripts'
 import { effectiveBackupEnabled } from './deployBackupConfig'
+import { resolveExecStreamClose } from './sshExecStream'
 import type { DeployRunServices, RemoteBackupExec } from './deployRunServices'
 import {
   buildLegacyRemoteDeleteScript,
@@ -78,8 +86,13 @@ export class DeployEngine {
     private readonly passphrase: string,
     private readonly log: (line: string) => void,
     private readonly nodeBinPath?: string | null,
-    private readonly services?: DeployRunServices
+    private readonly services?: DeployRunServices,
+    private readonly abortSignal?: AbortSignal
   ) {}
+
+  private ensureNotAborted(): void {
+    if (this.abortSignal?.aborted) throw new Error('Deploy cancelled by user.')
+  }
 
   validate(): void {
     if (!this.cfg.host?.trim()) throw new Error('deploy.config.json: "host" is empty.')
@@ -95,6 +108,7 @@ export class DeployEngine {
       }
       assertValidRemotePath(path, f.local)
       assertSafeFolderName(f.distFolder, 'distFolder', f.local)
+      validateFrontendLayoutConfig(f)
     }
 
     for (const b of this.cfg.backends) {
@@ -176,8 +190,14 @@ export class DeployEngine {
         stream.stderr.on('data', (d: Buffer) => {
           stderr += d.toString('utf8')
         })
-        stream.on('close', (code: number) => {
-          resolve({ code: code ?? 0, stdout, stderr })
+        void resolveExecStreamClose(
+          stream as NodeJS.EventEmitter & {
+            exitCode?: number | null
+            signal?: string | null
+            readableEnded?: boolean
+          }
+        ).then(({ exitCode }) => {
+          resolve({ code: exitCode ?? 0, stdout, stderr })
         })
       })
     })
@@ -226,6 +246,9 @@ export class DeployEngine {
     const merged = `${stdout}\n${stderr}`
     const plan = parseInstallPlan(merged)
     if (code !== 0) {
+      if (plan.length > 0 && installSwapAsideReady(`${stderr}\n${stdout}`)) {
+        return plan
+      }
       const msg = `Remote command failed (exit ${code}): ${stderr} ${stdout}`.trim()
       if (isDependenciesLiveUntouched(msg)) {
         throw new Error(`Dependencies install failed; live version untouched.`)
@@ -270,7 +293,10 @@ export class DeployEngine {
       this.log(`✔ Local backup ${result.backupId} (${ctx.label})`)
       return result.backupId
     }
-    if (result.status === 'skipped') return null
+    if (result.status === 'skipped') {
+      this.log(`— Local backup skipped (${ctx.label}): nothing on server to archive yet.`)
+      return null
+    }
     if (result.status === 'failed') {
       const choice = svc.onBackupFailure
         ? await svc.onBackupFailure(result.error, ctx.label)
@@ -309,6 +335,7 @@ export class DeployEngine {
 
   async buildFrontends(): Promise<void> {
     for (const f of this.cfg.frontends) {
+      this.ensureNotAborted()
       const dir = join(this.projectDir, f.local)
       if (!existsSync(dir)) throw new Error(`Frontend folder not found: ${dir}`)
 
@@ -338,6 +365,64 @@ export class DeployEngine {
     if (code !== 0) throw new Error('Packing failed: ' + output.trim())
     this.tempFiles.push(archive)
     return archive
+  }
+
+  private async packDistContentsAsync(distDir: string): Promise<string> {
+    const archive = join(tmpdir(), `deployhub_${randomBytes(16).toString('hex')}.tgz`)
+    const { code, output } = await runProcess('tar', ['-czf', archive, '-C', distDir, '.'], distDir)
+    if (code !== 0) throw new Error('Packing failed: ' + output.trim())
+    this.tempFiles.push(archive)
+    return archive
+  }
+
+  private async prepareFrontendJob(f: FrontendItem): Promise<{
+    f: FrontendItem
+    label: string
+    localArchive: string
+    target: string
+    swapNames: string[]
+    installItems: InstallSwapItem[]
+    archiveDirs: string[]
+    archiveFiles: string[]
+  }> {
+    const localRoot = join(this.projectDir, f.local)
+    const distPath = join(localRoot, f.distFolder)
+    const target = this.resolveItemRemotePath(f)
+    const layout = effectiveFrontendRemoteLayout(f)
+
+    if (layout === 'nested') {
+      this.log(`▶ Packing ${f.local}/${f.distFolder}`)
+      const localArchive = await this.packAsync(localRoot, f.distFolder)
+      return {
+        f,
+        label: `frontend ${f.local} → ${target}/${f.distFolder}`,
+        localArchive,
+        target,
+        swapNames: [f.distFolder],
+        installItems: [{ name: f.distFolder, kind: 'dir' }],
+        archiveDirs: [f.distFolder],
+        archiveFiles: []
+      }
+    }
+
+    const preserve = f.preserveRemote ?? []
+    if (preserve.length) {
+      this.log(`▶ Packing ${f.local}/${f.distFolder} (flat → ${target}/, keep ${preserve.join(', ')})`)
+    } else {
+      this.log(`▶ Packing ${f.local}/${f.distFolder} (flat → ${target}/)`)
+    }
+    const manifest = listFrontendDistManifest(distPath, preserve)
+    const localArchive = await this.packDistContentsAsync(distPath)
+    return {
+      f,
+      label: `frontend ${f.local} → ${target}/ (dist contents)`,
+      localArchive,
+      target,
+      swapNames: manifest.swapNames,
+      installItems: manifest.items,
+      archiveDirs: manifest.archiveDirs,
+      archiveFiles: manifest.archiveFiles
+    }
   }
 
   private sleep(ms: number): Promise<void> {
@@ -477,22 +562,16 @@ export class DeployEngine {
 
   async uploadAndRestart(): Promise<void> {
     try {
-      const frontendJobs: { f: FrontendItem; label: string; localArchive: string; target: string }[] = []
+      const frontendJobs: Awaited<ReturnType<DeployEngine['prepareFrontendJob']>>[] = []
       const backendPlans: PreparedBackend[] = []
 
       for (const f of this.cfg.frontends) {
-        this.log(`▶ Packing ${f.local}/${f.distFolder}`)
-        const archive = await this.packAsync(join(this.projectDir, f.local), f.distFolder)
-        const target = this.resolveItemRemotePath(f)
-        frontendJobs.push({
-          f,
-          label: `frontend ${f.local} → ${target}/${f.distFolder}`,
-          localArchive: archive,
-          target
-        })
+        this.ensureNotAborted()
+        frontendJobs.push(await this.prepareFrontendJob(f))
       }
 
       for (const b of this.cfg.backends) {
+        this.ensureNotAborted()
         const backendDir = join(this.projectDir, b.local)
         const srcDir = join(backendDir, b.sourceFolder)
         if (!existsSync(srcDir)) throw new Error(`Backend source not found: ${srcDir}`)
@@ -541,7 +620,8 @@ export class DeployEngine {
             }
 
             for (const job of frontendJobs) {
-              const ctx = buildBackupContextForFrontend(job.f)
+              this.ensureNotAborted()
+              const ctx = buildBackupContextForFrontend(job.f, job.swapNames)
               const backupId = await this.runPreDeployBackup(ssh, ctx)
               rememberBackup(ctx, backupId)
               if (backupId) {
@@ -569,8 +649,10 @@ export class DeployEngine {
                   ssh,
                   buildFrontendInstallScript({
                     target: job.target,
-                    folderName: job.f.distFolder,
-                    tmpArchive: remoteTmp
+                    tmpArchive: remoteTmp,
+                    items: job.installItems,
+                    archiveDirs: job.archiveDirs,
+                    archiveFiles: job.archiveFiles
                   })
                 )
               } catch (installErr) {
@@ -581,6 +663,7 @@ export class DeployEngine {
             }
 
             for (const plan of backendPlans) {
+              this.ensureNotAborted()
               const b = plan.backend
               const ctx = buildBackupContextForBackend(b, plan.rootFiles)
               const backupId = await this.runPreDeployBackup(ssh, ctx)
@@ -636,6 +719,7 @@ export class DeployEngine {
             }
 
             for (const plan of backendPlans) {
+              this.ensureNotAborted()
               const b = plan.backend
               const backendDir = plan.target
               const rootFiles = plan.rootFiles

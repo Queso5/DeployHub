@@ -52,6 +52,7 @@ import { effectiveBackupEnabled } from '@shared/deployBackupConfig'
 
 let mainWindow: BrowserWindow | null = null
 let logAbort: AbortController | null = null
+let deployRunAbort: AbortController | null = null
 let deployRunBusy = false
 let logsStreamBusy = false
 
@@ -230,14 +231,20 @@ function createWindow(): void {
   })
 
   mainWindow.once('ready-to-show', () => {
+    const win = mainWindow
+    if (!win) return
+    win.show()
+    win.focus()
     void (async () => {
-      if (!mainWindow) return
-      if (useTitleBarOverlay) {
-        await applyScaledTitleBarOverlay(mainWindow)
-      } else if (useHiddenInsetTitleBar) {
-        await applyDarwinTitleBarHeight(mainWindow)
+      try {
+        if (useTitleBarOverlay) {
+          await applyScaledTitleBarOverlay(win)
+        } else if (useHiddenInsetTitleBar) {
+          await applyDarwinTitleBarHeight(win)
+        }
+      } catch (err) {
+        console.error('[DeployHub] title bar overlay setup failed:', err)
       }
-      mainWindow.show()
     })()
   })
 
@@ -250,23 +257,42 @@ function createWindow(): void {
   }
 }
 
-app.whenReady().then(() => {
-  if (process.platform === 'win32') {
-    app.setAppUserModelId('com.deployhub.app')
+function focusMainWindow(): void {
+  if (!mainWindow) {
+    createWindow()
+    return
   }
-  setNativeNotificationIcon(resourcePath('app-icon.png'))
-  nativeTheme.themeSource = 'dark'
-  installAppMenu()
-  registerSshIpcHandlers(() => mainWindow, protectPassphrase, unprotectPassphrase)
-  registerBackupIpcHandlers(
-    () => mainWindow,
-    (projectId, targetId) => resolveProjectAndTargetSlugs(loadSettingsFromDisk(), projectId, targetId)
-  )
-  createWindow()
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  mainWindow.show()
+  mainWindow.focus()
+}
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock()
+if (!gotSingleInstanceLock) {
+  app.quit()
+} else {
+  app.on('second-instance', () => {
+    focusMainWindow()
   })
-})
+
+  app.whenReady().then(() => {
+    if (process.platform === 'win32') {
+      app.setAppUserModelId('com.deployhub.app')
+    }
+    setNativeNotificationIcon(resourcePath('app-icon.png'))
+    nativeTheme.themeSource = 'dark'
+    installAppMenu()
+    registerSshIpcHandlers(() => mainWindow, protectPassphrase, unprotectPassphrase)
+    registerBackupIpcHandlers(
+      () => mainWindow,
+      (projectId, targetId) => resolveProjectAndTargetSlugs(loadSettingsFromDisk(), projectId, targetId)
+    )
+    createWindow()
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    })
+  })
+}
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()
@@ -406,6 +432,7 @@ ipcMain.handle('config:template', async () => {
 ipcMain.handle('deploy:stop', () => {
   logAbort?.abort()
   logAbort = null
+  deployRunAbort?.abort()
 })
 
 ipcMain.handle('history:list', (_e, { projectId }: { projectId: string }) =>
@@ -426,7 +453,12 @@ ipcMain.handle(
     if (deployRunBusy) return { ok: false, error: 'Deploy already in progress' }
     if (logsStreamBusy) return { ok: false, error: 'Stop live logs before deploying' }
     deployRunBusy = true
+    const runAbort = new AbortController()
+    deployRunAbort = runAbort
     const settings = loadSettingsFromDisk()
+    const throwIfAborted = (): void => {
+      if (runAbort.signal.aborted) throw new Error('Deploy cancelled by user.')
+    }
     const fullProject = settings.projects.find((p) => p.id === args.project.id) ?? args.project
     const displayName = effectiveProjectName(fullProject)
     const startedAt = new Date().toISOString()
@@ -468,7 +500,9 @@ ipcMain.handle(
       const nodeBin = getBinDirectory(settings.selectedNodeVersion)
 
       stage = 'Git sync'
+      throwIfAborted()
       await checkoutAndPull(fullProject.projectPath, args.branch, sendLog)
+      throwIfAborted()
 
       const conn = {
         keyPath,
@@ -488,16 +522,20 @@ ipcMain.handle(
         pass,
         sendLog,
         nodeBin,
-        deployServices
+        deployServices,
+        runAbort.signal
       )
 
       stage = 'Config validation'
+      throwIfAborted()
       engine.validate()
 
       stage = 'Build'
+      throwIfAborted()
       await engine.buildFrontends()
 
       stage = effectiveBackupEnabled(args.config.backup) ? 'Local backup & upload' : 'Upload & restart'
+      throwIfAborted()
       await engine.uploadAndRestart()
       sendLog('=== Deploy finished ✔ ===')
       recordHistory('success')
@@ -507,15 +545,21 @@ ipcMain.handle(
       return { ok: true }
     } catch (ex) {
       const msg = (ex as Error).message
+      const cancelled = msg.includes('cancelled by user')
       const failedFromMsg = deployFailedStageFromError(msg)
       if (failedFromMsg === 'Health check') stage = 'Health check'
       if (failedFromMsg === 'Dependencies') stage = 'Dependencies'
-      sendLog('✖ ' + msg)
+      if (cancelled) {
+        sendLog('— Deploy aborted.')
+      } else {
+        sendLog('✖ ' + msg)
+      }
       recordHistory('failed', msg)
-      notifyDeployFailure(displayName, stage, msg)
+      if (!cancelled) notifyDeployFailure(displayName, stage, msg)
       return { ok: false, error: msg }
     } finally {
       deployRunBusy = false
+      if (deployRunAbort === runAbort) deployRunAbort = null
     }
   }
 )

@@ -24,7 +24,7 @@ This is an Electron + React port of the WinUI 3 app in `C:\Users\Tejas\Desktop\D
 - **tar** (included on Windows 10+)
 - SSH private key (`.pem`, OpenSSH, or `.ppk`; encrypted `.ppk` works best with [PuTTY puttygen](https://www.putty.org/) on PATH)
 - Or generate/import keys under **SSH Keys** in the app (`%AppData%\DeployHub\ssh-keys\`)
-- Each repo needs `deploy.config.json` in the project root (see `resources/deploy.config.example.json`). Real configs may use `//` comments (parsed by DeployHub). Optional: `user`, `shellInit`, `backup` (`enabled`, `keep`), backend `health`, `installDeps` (`warn` | `auto` | `fail`).
+- Each repo needs `deploy.config.json` in the project root (see `resources/deploy.config.example.json`). Real configs may use `//` comments (parsed by DeployHub). Optional: `user`, `shellInit`, `backup` (`enabled`, `keep`), frontend `remoteLayout` (`nested` | `flat`), frontend `preserveRemote`, backend `health`, `installDeps` (`warn` | `auto` | `fail`).
 
 ## Develop
 
@@ -61,7 +61,12 @@ npm run dist
 
 **Backend:** `.env`, `uploads`, `shared`, and other paths outside the swap set are left alone. Deploy replaces `src`, `package.json`, `package-lock.json`, and `server.js` (previous copies move into `.deployhub-prev` until finalize). With `installDeps: "auto"` and changed dependencies, `node_modules` is also swapped using the same trap/rollback.
 
-**Frontend:** the `dist` folder under each remote frontend path is replaced; other files in that remote folder are not removed.
+**Frontend:** per-target `remoteLayout` in `deploy.config.json`:
+
+| `remoteLayout` | Behavior |
+|----------------|----------|
+| **`nested`** (default) | Replaces `remotePath/distFolder` only (e.g. `…/frontend-ess/dist`). Other files under `remotePath` are untouched. |
+| **`flat`** | Replaces **top-level names** from the local build output into `remotePath` (e.g. `index.html`, `assets/`). Optional `preserveRemote` lists server-only names to never swap (e.g. `env.js`). Files on the server that are not in the new build are **not** deleted. |
 
 Remote install scripts do **not** apply a restrictive umask to deployed files (extract uses `umask 022` and `tar -p`). Staging dirs (`.deployhub-deps-staging`, run temp) are created **next to** the live tree on the same filesystem so swaps are atomic renames; uploaded archives use mode `0600` on the server.
 

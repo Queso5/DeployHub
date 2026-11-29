@@ -42,7 +42,7 @@ export function ConfigWizardModal({
   return (
     <Modal title={`Set up deploy.config.json — ${projectName}`} onClose={onClose} closing={closing}>
       <p className="text-muted text-sm">
-        Select folders to include and mark each as Frontend or Backend. Edit host, remoteRoot, and pm2 names after saving.
+        Select folders to include and mark each as Frontend or Backend. Edit host, remotePath, and pm2 names after saving.
       </p>
       <div className="stack wizard-rows">
         {rows.map((row, i) => (

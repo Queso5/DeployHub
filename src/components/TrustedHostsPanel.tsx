@@ -35,44 +35,46 @@ export function TrustedHostsPanel({ onLog }: { onLog: (line: string) => void }) 
     }
   }
 
-  if (hosts.length === 0) {
-    return (
-      <div className="card trusted-hosts">
-        <h3 className="trusted-hosts-title">Trusted servers</h3>
-        <p className="empty-state">
-          No saved SSH host fingerprints. They are added on first deploy or when you trust a host in Test connection.
-        </p>
-      </div>
-    )
-  }
+  const openSettings = () => window.deployHub.settings.openInEditor()
 
   return (
-    <div className="card trusted-hosts">
-      <div className="row">
-        <h3 className="trusted-hosts-title row-grow">Trusted servers</h3>
-        <button type="button" className="btn" onClick={() => window.deployHub.settings.openInEditor()}>
+    <section className="trusted-hosts-section" aria-labelledby="trusted-hosts-heading">
+      <div className="trusted-hosts-header">
+        <h3 id="trusted-hosts-heading" className="trusted-hosts-title">
+          Trusted servers
+        </h3>
+        <button type="button" className="btn btn-compact" onClick={openSettings}>
           Open settings.json
         </button>
       </div>
       <p className="field-hint text-sm">
-        If you see “Server fingerprint CHANGED”, the server key no longer matches what is saved here. Remove the entry
-        for that host, then connect again.
+        App-wide SSH host fingerprints (shared across all keys and projects). Added on first deploy or when you trust a
+        host in Test connection.
       </p>
-      <ul className="trusted-host-list">
-        {hosts.map((h) => (
-          <li key={h.hostId}>
-            <div>
-              <strong>{h.hostId}</strong>
-              <div className="card-path card-path-wrap" title={h.fingerprintDisplay}>
-                {h.fingerprintDisplay}
-              </div>
-            </div>
-            <button type="button" className="btn btn-danger" onClick={() => remove(h.hostId)}>
-              Forget
-            </button>
-          </li>
-        ))}
-      </ul>
-    </div>
+      {hosts.length === 0 ? (
+        <p className="text-muted text-sm">No saved fingerprints yet.</p>
+      ) : (
+        <>
+          <p className="field-hint text-sm">
+            If you see “Server fingerprint CHANGED”, remove the entry for that host, then connect again.
+          </p>
+          <ul className="trusted-host-table">
+            {hosts.map((h) => (
+              <li key={h.hostId}>
+                <span className="trusted-host-cell">
+                  <strong>{h.hostId}</strong>
+                </span>
+                <span className="trusted-host-cell trusted-host-fp" title={h.fingerprintDisplay}>
+                  {h.fingerprintDisplay}
+                </span>
+                <button type="button" className="btn btn-danger btn-compact" onClick={() => remove(h.hostId)}>
+                  Forget
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </section>
   )
 }

@@ -8,8 +8,10 @@ import { Spinner } from './Spinner'
 type Props = {
   project: SavedProject
   deployBusy: boolean
+  isActiveDeploy: boolean
   logsBusy: boolean
   onDeploy: (config: DeployConfig, branch: string) => void
+  onAbortDeploy: () => void
   onLogs: (config: DeployConfig) => void
   onLog: (line: string) => void
 }
@@ -17,12 +19,14 @@ type Props = {
 export const ProjectDeployCard = memo(function ProjectDeployCard({
   project,
   deployBusy,
+  isActiveDeploy,
   logsBusy,
   onDeploy,
+  onAbortDeploy,
   onLogs,
   onLog
 }: Props) {
-  const actionBusy = deployBusy || logsBusy
+  const actionBusy = (deployBusy && !isActiveDeploy) || logsBusy
   const [summary, setSummary] = useState('')
   const [summaryIsError, setSummaryIsError] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -175,16 +179,27 @@ export const ProjectDeployCard = memo(function ProjectDeployCard({
             </select>
           </div>
           <div className="card-actions">
-            <button
-              type="button"
-              className={`btn btn-primary${deployBusy ? ' is-loading' : ''}`}
-              disabled={actionBusy || !canDeploy || refreshing}
-              aria-busy={deployBusy}
-              onClick={() => onDeploy(config, branch)}
-            >
-              {deployBusy && <Spinner />}
-              <span className="btn-label">Deploy</span>
-            </button>
+            {isActiveDeploy ? (
+              <button
+                type="button"
+                className="btn btn-danger"
+                disabled={refreshing}
+                onClick={onAbortDeploy}
+              >
+                <span className="btn-label">Abort</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className={`btn btn-primary${deployBusy ? ' is-loading' : ''}`}
+                disabled={actionBusy || !canDeploy || refreshing}
+                aria-busy={deployBusy}
+                onClick={() => onDeploy(config, branch)}
+              >
+                {deployBusy && <Spinner />}
+                <span className="btn-label">Deploy</span>
+              </button>
+            )}
             <button
               type="button"
               className={`btn${logsBusy ? ' is-loading' : ''}`}

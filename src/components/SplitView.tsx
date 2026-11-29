@@ -12,6 +12,10 @@ import { ManualResizeCol } from './ManualResizeCol'
 type SplitViewProps = {
   list: ReactNode
   detail: ReactNode
+  sidebarNav?: ReactNode
+  output?: ReactNode
+  outputStyle?: CSSProperties
+  layoutResizing?: boolean
   listWidth: number
   onListWidthChange: (w: number) => void
   onResizing?: (active: boolean) => void
@@ -21,6 +25,10 @@ type SplitViewProps = {
 export const SplitView = memo(function SplitView({
   list,
   detail,
+  sidebarNav,
+  output,
+  outputStyle,
+  layoutResizing = false,
   listWidth,
   onListWidthChange,
   onResizing,
@@ -28,13 +36,24 @@ export const SplitView = memo(function SplitView({
 }: SplitViewProps) {
   const splitRef = useRef<HTMLDivElement>(null)
   const style = useMemo(
-    () => ({ '--split-list-width': `${listWidth}px` }) as CSSProperties,
-    [listWidth]
+    () =>
+      ({
+        '--split-list-width': `${listWidth}px`,
+        ...outputStyle
+      }) as CSSProperties,
+    [listWidth, outputStyle]
   )
 
   return (
-    <div ref={splitRef} className="split-view" style={style}>
-      <div className="split-view-list">{list}</div>
+    <div
+      ref={splitRef}
+      className={`split-view${output != null ? ' has-output' : ''}${layoutResizing ? ' is-resizing' : ''}`}
+      style={style}
+    >
+      <div className="split-view-list">
+        <div className="split-view-list-main">{list}</div>
+        {sidebarNav}
+      </div>
       <ManualResizeCol
         width={listWidth}
         layoutTargetRef={splitRef}
@@ -43,6 +62,7 @@ export const SplitView = memo(function SplitView({
         onLayoutCommit={onListWidthCommit}
       />
       <div className="split-view-detail">{detail}</div>
+      {output != null ? <div className="split-view-output">{output}</div> : null}
     </div>
   )
 })

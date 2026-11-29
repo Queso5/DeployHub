@@ -6,7 +6,16 @@
       "local": "frontend-ess",
       "remotePath": "/var/www/abstart-test/frontend-ess",
       "build": "npm run build",
-      "distFolder": "dist"
+      "distFolder": "dist",
+      "remoteLayout": "nested"
+    },
+    {
+      "local": "frontend-hr",
+      "remotePath": "/var/www/abstart-test/frontend-admin",
+      "build": "npm run build",
+      "distFolder": "dist",
+      "remoteLayout": "flat",
+      "preserveRemote": ["env.js", "web-punch"]
     }
   ],
   "backends": [

@@ -83,7 +83,13 @@ describe.skipIf(isWin)('deploy swap scripts (bash)', () => {
     const arc = join(work, 'f.tgz')
     packTgz(stg, arc, 'dist')
     const run = runBash(
-      buildFrontendInstallScript({ target: srv, folderName: 'dist', tmpArchive: arc })
+      buildFrontendInstallScript({
+        target: srv,
+        tmpArchive: arc,
+        items: [{ name: 'dist', kind: 'dir' }],
+        archiveDirs: ['dist'],
+        archiveFiles: []
+      })
     )
     expect(run.status).toBe(0)
     expect(readFileSync(join(srv, 'dist', 'index.html'), 'utf8')).toBe('NEW\n')
@@ -185,13 +191,25 @@ describe.skipIf(isWin)('deploy swap scripts (bash)', () => {
     packTgz(stg, arc, 'dist')
     const countShim = makeFailingShim(join(work, 'mvcount'), 'mv', null)
     runBash(
-      buildFrontendInstallScript({ target: srv, folderName: 'dist', tmpArchive: arc }),
+      buildFrontendInstallScript({
+        target: srv,
+        tmpArchive: arc,
+        items: [{ name: 'dist', kind: 'dir' }],
+        archiveDirs: ['dist'],
+        archiveFiles: []
+      }),
       mergeShimPathEnv([join(work, 'mvcount')])
     )
     const asideFailN = 1
     const failShim = makeFailingShim(join(work, 'mvfail'), 'mv', asideFailN)
     const run = runBash(
-      buildFrontendInstallScript({ target: srv, folderName: 'dist', tmpArchive: arc }),
+      buildFrontendInstallScript({
+        target: srv,
+        tmpArchive: arc,
+        items: [{ name: 'dist', kind: 'dir' }],
+        archiveDirs: ['dist'],
+        archiveFiles: []
+      }),
       mergeShimPathEnv([join(work, 'mvfail')])
     )
     expect(run.status).not.toBe(0)
@@ -214,7 +232,13 @@ describe.skipIf(isWin)('deploy swap scripts (bash)', () => {
     packTgz(stg, arc, 'dist')
     const countShim = makeFailingShim(join(work, 'mvcount'), 'mv', null)
     runBash(
-      buildFrontendInstallScript({ target: srv, folderName: 'dist', tmpArchive: arc }),
+      buildFrontendInstallScript({
+        target: srv,
+        tmpArchive: arc,
+        items: [{ name: 'dist', kind: 'dir' }],
+        archiveDirs: ['dist'],
+        archiveFiles: []
+      }),
       mergeShimPathEnv([join(work, 'mvcount')])
     )
     const K = readShimCallCount(countShim.counterFile)
@@ -231,7 +255,13 @@ describe.skipIf(isWin)('deploy swap scripts (bash)', () => {
       packTgz(g2, arc2, 'dist')
       makeFailingShim(join(w2, 'mvshim'), 'mv', n)
       const failRun = runBash(
-        buildFrontendInstallScript({ target: s2, folderName: 'dist', tmpArchive: arc2 }),
+        buildFrontendInstallScript({
+          target: s2,
+          tmpArchive: arc2,
+          items: [{ name: 'dist', kind: 'dir' }],
+          archiveDirs: ['dist'],
+          archiveFiles: []
+        }),
         mergeShimPathEnv([join(w2, 'mvshim')])
       )
       expect(failRun.status).not.toBe(0)
@@ -339,8 +369,10 @@ describe.skipIf(isWin)('deploy swap scripts (bash)', () => {
     const hostile = `/tmp/dh hostile ${createHash('sha256').update('x').digest('hex').slice(0, 8)}`
     const script = buildFrontendInstallScript({
       target: hostile,
-      folderName: 'dist',
-      tmpArchive: '/tmp/x t.tgz'
+      tmpArchive: '/tmp/x t.tgz',
+      items: [{ name: 'dist', kind: 'dir' }],
+      archiveDirs: ['dist'],
+      archiveFiles: []
     })
     expect(script).toContain(quoteShellSingle(hostile))
   })

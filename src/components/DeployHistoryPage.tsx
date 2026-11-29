@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 import type { DeployHistoryEntry } from '@shared/deployHistory'
 import type { SavedProject } from '@shared/types'
 import { effectiveProjectName } from '@shared/types'
@@ -176,6 +176,10 @@ type DeployHistoryPageProps = {
   onSearchChange: (value: string) => void
   onSelectId: (id: string) => void
   listWidth: number
+  sidebarNav?: ReactNode
+  output?: ReactNode
+  outputStyle?: CSSProperties
+  layoutResizing?: boolean
   onListWidthChange: (w: number) => void
   onResizing?: (active: boolean) => void
   onListWidthCommit?: (w: number) => void
@@ -189,6 +193,10 @@ export const DeployHistoryPage = memo(function DeployHistoryPage({
   onSearchChange,
   onSelectId,
   listWidth,
+  sidebarNav,
+  output,
+  outputStyle,
+  layoutResizing,
   onListWidthChange,
   onResizing,
   onListWidthCommit,
@@ -294,6 +302,10 @@ export const DeployHistoryPage = memo(function DeployHistoryPage({
   return (
     <SplitView
       listWidth={listWidth}
+      sidebarNav={sidebarNav}
+      output={output}
+      outputStyle={outputStyle}
+      layoutResizing={layoutResizing}
       onListWidthChange={onListWidthChange}
       onResizing={onResizing}
       onListWidthCommit={onListWidthCommit}

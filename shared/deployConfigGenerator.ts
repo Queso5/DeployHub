@@ -6,11 +6,19 @@ export interface FolderDeploySelection {
   isFrontend: boolean
 }
 
+/** Placeholder app root on the server; each item uses `{root}/{folderName}` until you edit paths. */
+const DEFAULT_REMOTE_APP_ROOT = '/var/www/your-app'
+
+function remotePathForFolder(folderName: string): string {
+  const base = DEFAULT_REMOTE_APP_ROOT.replace(/\/+$/, '')
+  const leaf = folderName.replace(/^[/\\]+/, '').trim()
+  return `${base}/${leaf}`
+}
+
 export function generateDeployConfig(selections: FolderDeploySelection[]): string {
   const cfg: DeployConfig = {
     host: 'YOUR.DROPLET.IP',
     port: 22,
-    remoteRoot: '/var/www/your-app',
     frontends: [],
     backends: []
   }
@@ -19,7 +27,7 @@ export function generateDeployConfig(selections: FolderDeploySelection[]): strin
     if (item.isFrontend) {
       const fe: FrontendItem = {
         local: item.folderName,
-        remote: item.folderName,
+        remotePath: remotePathForFolder(item.folderName),
         build: 'npm run build',
         distFolder: 'dist'
       }
@@ -27,7 +35,7 @@ export function generateDeployConfig(selections: FolderDeploySelection[]): strin
     } else {
       const be: BackendItem = {
         local: item.folderName,
-        remote: item.folderName,
+        remotePath: remotePathForFolder(item.folderName),
         pm2: 'YOUR-PM2-APP-NAME',
         sourceFolder: 'src'
       }

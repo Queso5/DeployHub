@@ -1,4 +1,5 @@
 import { parseDeployBackupConfig, type DeployBackupConfig } from './deployBackupConfig'
+import { assertSafeFolderName } from './deployRemoteScripts'
 
 function parseInstallDepsFromConfig(raw: unknown, label: string) {
   if (raw === undefined || raw === null || raw === '') return undefined
@@ -14,12 +15,18 @@ function basename(p: string): string {
   return i >= 0 ? t.slice(i + 1) : t
 }
 
+export type FrontendRemoteLayout = 'nested' | 'flat'
+
 export interface FrontendItem {
   local: string
-  /** Absolute server path — app root (dist deploys under distFolder inside this directory). */
+  /** Absolute server path — app root (see remoteLayout). */
   remotePath: string
   build: string
   distFolder: string
+  /** nested (default): swap remotePath/distFolder. flat: swap top-level dist build output into remotePath. */
+  remoteLayout?: FrontendRemoteLayout
+  /** flat only: names under remotePath that deploy must not replace (e.g. env.js). */
+  preserveRemote?: string[]
 }
 
 export interface BackendHealthConfig {
@@ -103,6 +110,29 @@ function stripJsonComments(text: string): string {
     .replace(/^\s*\/\/.*$/gm, '')
 }
 
+function parseFrontendRemoteLayout(raw: unknown, label: string): FrontendRemoteLayout | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined
+  if (raw === 'nested' || raw === 'flat') return raw
+  throw new Error(`deploy.config.json: frontend '${label}' remoteLayout must be "nested" or "flat".`)
+}
+
+function parsePreserveRemote(raw: unknown, label: string): string[] | undefined {
+  if (raw === undefined || raw === null) return undefined
+  if (!Array.isArray(raw)) {
+    throw new Error(`deploy.config.json: frontend '${label}' preserveRemote must be an array of names.`)
+  }
+  const out: string[] = []
+  for (const entry of raw) {
+    if (typeof entry !== 'string' || !entry.trim()) {
+      throw new Error(`deploy.config.json: frontend '${label}' preserveRemote entries must be non-empty strings.`)
+    }
+    const name = entry.trim()
+    assertSafeFolderName(name, 'preserveRemote', label)
+    out.push(name)
+  }
+  return [...new Set(out)]
+}
+
 export function parseDeployConfigJson(text: string): DeployConfig {
   const stripped = stripJsonComments(text)
   const raw = JSON.parse(stripped) as Partial<DeployConfig>
@@ -115,7 +145,15 @@ export function parseDeployConfigJson(text: string): DeployConfig {
       local: f.local ?? '',
       remotePath: f.remotePath?.trim() ?? '',
       build: f.build ?? 'npm run build',
-      distFolder: f.distFolder ?? 'dist'
+      distFolder: f.distFolder ?? 'dist',
+      remoteLayout: parseFrontendRemoteLayout(
+        (f as { remoteLayout?: unknown }).remoteLayout,
+        f.local ?? 'unknown'
+      ),
+      preserveRemote: parsePreserveRemote(
+        (f as { preserveRemote?: unknown }).preserveRemote,
+        f.local ?? 'unknown'
+      )
     })),
     backup: raw.backup !== undefined ? parseDeployBackupConfig(raw.backup) : undefined,
     backends: (raw.backends ?? []).map((b) => ({

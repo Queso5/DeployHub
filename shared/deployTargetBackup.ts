@@ -9,7 +9,10 @@ export function targetIdForBackend(b: BackendItem): string {
   return `backend:${b.local}`
 }
 
-export function plannedItemsForFrontend(f: FrontendItem): string[] {
+export function plannedItemsForFrontend(f: FrontendItem, swapNames?: readonly string[]): string[] {
+  if (swapNames?.length) {
+    return [...new Set([...swapNames, '.deployhub-version'])]
+  }
   const items = [f.distFolder, '.deployhub-version']
   return [...new Set(items)]
 }
@@ -18,14 +21,17 @@ export function plannedItemsForBackend(b: BackendItem, rootFiles: readonly strin
   return [...new Set([b.sourceFolder, ...rootFiles, '.deployhub-version'])]
 }
 
-export function buildBackupContextForFrontend(f: FrontendItem): TargetBackupContext {
+export function buildBackupContextForFrontend(
+  f: FrontendItem,
+  swapNames?: readonly string[]
+): TargetBackupContext {
   const remoteRoot = f.remotePath.replace(/\/+$/, '')
   return {
     targetId: targetIdForFrontend(f),
     label: `frontend ${f.local}`,
     remoteRoot,
     kind: 'frontend',
-    plannedItems: plannedItemsForFrontend(f)
+    plannedItems: plannedItemsForFrontend(f, swapNames)
   }
 }
 

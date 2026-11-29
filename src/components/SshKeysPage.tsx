@@ -1,11 +1,10 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import type { SshKeyAlgorithm } from '@shared/types'
 import { Icon } from './Icon'
 import { Modal, ModalActions } from './Modal'
 import { Spinner } from './Spinner'
 import { SshKeyDetail } from './SshKeyDetail'
 import type { KeyRow } from './sshKeyTypes'
-import { TrustedHostsPanel } from './TrustedHostsPanel'
 import { DetailEmpty, DetailPane, ListPane, ListRow, SplitView } from './SplitView'
 import { EXIT_DUR_FAST_MS, useDelayedUnmount } from '../useDelayedUnmount'
 
@@ -35,12 +34,26 @@ function keySubtitle(k: KeyRow): string {
 type SshKeysPageProps = {
   onLog: (line: string) => void
   listWidth: number
+  sidebarNav?: ReactNode
+  output?: ReactNode
+  outputStyle?: CSSProperties
+  layoutResizing?: boolean
   onListWidthChange: (w: number) => void
   onResizing?: (active: boolean) => void
   onListWidthCommit?: (w: number) => void
 }
 
-export function SshKeysPage({ onLog, listWidth, onListWidthChange, onResizing, onListWidthCommit }: SshKeysPageProps) {
+export function SshKeysPage({
+  onLog,
+  listWidth,
+  sidebarNav,
+  output,
+  outputStyle,
+  layoutResizing,
+  onListWidthChange,
+  onResizing,
+  onListWidthCommit
+}: SshKeysPageProps) {
   const [keys, setKeys] = useState<KeyRow[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [generateOpen, setGenerateOpen] = useState(false)
@@ -114,6 +127,10 @@ export function SshKeysPage({ onLog, listWidth, onListWidthChange, onResizing, o
     <>
       <SplitView
         listWidth={listWidth}
+        sidebarNav={sidebarNav}
+        output={output}
+        outputStyle={outputStyle}
+        layoutResizing={layoutResizing}
         onListWidthChange={onListWidthChange}
         onResizing={onResizing}
         onListWidthCommit={onListWidthCommit}
@@ -173,6 +190,7 @@ export function SshKeysPage({ onLog, listWidth, onListWidthChange, onResizing, o
                 publicKeyFieldId={detailPubId}
                 onTest={openTestModal}
                 onDelete={deleteSelected}
+                onLog={onLog}
               />
             ) : keys.length === 0 ? (
               <DetailEmpty>
@@ -194,7 +212,6 @@ export function SshKeysPage({ onLog, listWidth, onListWidthChange, onResizing, o
                 <p>Select an SSH key.</p>
               </DetailEmpty>
             )}
-            <TrustedHostsPanel onLog={onLog} />
           </DetailPane>
         }
       />
